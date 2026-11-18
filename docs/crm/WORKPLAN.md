@@ -1,0 +1,144 @@
+# Client overview and follow-up module — agreed work plan
+
+Updated 2026-11-18. Branch in both repositories: `feature/client-follow-up`.
+
+## Working agreement
+
+- Production is read-only for the initial snapshot. All development, uploads, repairs,
+  permission changes and acceptance work use the isolated local SQLite working copy.
+- Use one feature branch per repository with matching names. Use an accepted-step
+  commit per repository when that repository changes. Do not create phase branches
+  unless an isolated experiment or parallel release actually needs one.
+- Complete one agreed subphase at a time. Report changes, validation, limitations,
+  and specific owner test instructions; then STOP and wait for acceptance.
+- Owner acceptance permits recording the accepted work in a commit. Explain the
+  next step and discuss open decisions; wait for explicit approval to START it.
+  Approval of the current step is not approval to start the next step.
+- Do not push, merge to main, deploy, or perform production writes without the
+  relevant explicit authorization. Earlier feature release approvals do not apply.
+- No automatic production case creation, seeding, data reset or local DB publication.
+- Never commit databases, snapshots, reports, credentials, private logs or exports.
+
+## Accepted product direction
+
+Frontdesk and managers can use the monthly Clients dashboard. Studio selectors
+include only assigned studios (including multiple assignments); a single studio is
+automatically selected. Backend scope applies across API, profiles, searches,
+aggregates, exports, interaction histories and assignment targets.
+
+Reuse existing monthly retention categories and trial/purchase evidence. Cases are
+created deliberately, with an opening reason/month snapshot and latest situation
+shown separately. V1 closure is manual and supported by evidence/suggestions.
+Do not interpret a changed filter/month, an omitted client, or missing imported
+purchase as proof of resolution. No automatic eligibility generation in V1.
+
+The new `crm` app owns FollowUpCase, FollowUpActivity and FollowUpAuditEntry.
+An activity moves from planned to completed/cancelled; no answer completes an actual
+attempt. Completing an attempt and scheduling the next contact are atomic. One
+planned contact per active case. Audit entries record changes, not future contacts.
+Defer broad contact-preference/studio-policy models; retain a durable do-not-contact
+control. Case reason can be stored on the case unless multiple independent reasons
+are approved. One active case per client/site with a responsible studio is proposed;
+confirm the cross-studio privacy/ownership behavior in Phase 0.
+
+Board: Overdue, Today, Upcoming, Awaiting purchase confirmation. Column placement
+comes from next activity and case lifecycle. My cases + eligible unassigned cases
+are frontdesk defaults; additional studio-wide visibility requires permission.
+
+## Preparation checkpoint — isolated environment (accepted)
+
+- [x] Create matching feature branches from current local main.
+- [x] Verify the actual Analytics production project, environment and backend repo.
+- [x] Export a consistent read-only PostgreSQL snapshot to verified local SQLite.
+- [x] Preserve an immutable baseline and create a separate writable working copy.
+- [x] Start isolated localhost backend/frontend with visible environment label.
+- [x] Verify row counts, row-level fidelity, foreign keys and SQLite integrity.
+- [x] Owner accepted preparation with “we can continue”; individual manual test results were not separately recorded.
+- [x] Owner accepts the preparation step; record the accepted setup in feature-branch commits.
+
+Evidence: snapshot 2026-11-18T21:38:04.480375+00:00, 84 verified tables,
+SQLite integrity and foreign keys passed. The untouched baseline is separate from
+the writable working copy. Read-only local API smoke checks passed for sites,
+studios, monthly occupancy, retention follow-up and the client directory. Local
+health/login returned HTTP 200, the environment badge rendered, and the compiled
+login client targeted localhost:8041. Three conversion/fidelity tests and changed-file
+frontend lint passed. Owner accepted this checkpoint on 2026-11-18. Preparation
+is recorded in feature-branch commits; no push, deployment, production mutation or
+CRM schema change is included.
+
+The next step is Phase 0.1. Preparation is accepted; its detailed scope is being
+presented for explicit start approval. No CRM functionality or new permissions are implemented in preparation.
+
+## Phase 0 — business definitions and agreed interface
+
+0.1 Confirm monthly categories, overlapping indicators and retained non-member definition.
+0.2 Confirm case boundaries, cross-studio purchases, date-only scheduling, closure,
+    awaiting-confirmation and do-not-contact behavior.
+0.3 Approve permission matrix and Clients dashboard, board and dialog layouts.
+Deliverable: versioned specification and testable acceptance criteria.
+
+## Phase 1 — permissions, scopes and shared classification services
+
+1.1 Audit all current dashboards/profile/search/export access paths and aggregates.
+1.2 Add independent view, contact, create, self-assign, assign-others, studio-wide
+    visibility, close/reopen, profile and dashboard-section permissions; preserve
+    existing users through an explicit reviewed compatibility migration.
+1.3 Implement consistent studio-scoped access and assignment eligibility.
+1.4 Extract reusable analytics calculations without changing existing results.
+Acceptance: capability/scope/money tests and existing dashboard regression comparisons.
+
+## Phase 2 — read-only Clients dashboard
+
+2.1 Monthly dataset: one client row with applicable indicators, filters/counts,
+    pagination/search/sorting and agreed category definitions.
+2.2 Dashboard with assigned-studio selection, month navigation, Members/Non-members/
+    Trials tabs and category/activity filters; no case actions yet.
+2.3 Scoped profiles and histories; hide monetary amounts without can_view_money.
+Acceptance: compare representative real months; test single/multiple-studio users.
+
+## Phase 3 — CRM persistence and lifecycle services
+
+3.1 Models: FollowUpCase, FollowUpActivity, FollowUpAuditEntry, durable do-not-contact.
+3.2 Guarded create/claim/assign/schedule/complete/report-purchase/close/reopen actions.
+3.3 Constraints, revision checks, duplicate submissions, atomic next activity creation,
+    history preservation and concurrency tests. SQLite cannot prove PostgreSQL locking.
+Acceptance: model/service/permission tests; no auto-generated production cases.
+
+## Phase 4 — deliberate case creation and assignment
+
+4.1 Dashboard Create/Open actions and existing-case owner/next contact indicators.
+4.2 Creation dialog with reference snapshot, newer evidence, studio/assignee/date/note.
+4.3 Self-claim and manager reassignment; surface disabled/ineligible employee work.
+Acceptance: each category, historic-month warnings and assignment boundaries.
+
+## Phase 5 — frontdesk board and contact dialog
+
+5.1 Date/lifecycle queries using responsible studio local date.
+5.2 My/Unassigned/authorized All views; desktop cards and mobile column tabs.
+5.3 Situation/contact/history dialog, actual-contact recording and contact shortcuts.
+5.4 Require a deliberate next step: next activity, awaiting confirmation or closure.
+Acceptance: frontdesk workflow walkthroughs including no answer and unscheduled calls.
+
+## Phase 6 — current situation and evidence-supported closure
+
+6.1 Opening vs latest classification, attendance, membership validity and purchases.
+6.2 Suggested manual closure with evidence; distinguish individual payment from renewal.
+6.3 Reported Mindbody purchases pause contact until reviewed against imported evidence.
+6.4 Post-commit import/correction/rollback refresh, retryability and data freshness.
+Acceptance: repeat/out-of-order/incomplete imports, cross-studio purchase rules and rollback.
+
+## Phase 7 — manager oversight and completed cases
+
+7.1 Counts and studio/employee filters for permitted managerial scope.
+7.2 Completed-case history, outcomes and authorized reopening.
+7.3 Optional outcome-based grouping after owner confirms its usefulness.
+Acceptance: coverage, reassignment, history and role-specific visibility.
+
+## Phase 8 — pilot and release
+
+8.1 Integrated access/action matrix and existing analytics/finance regressions.
+8.2 One-studio local/pilot walkthrough; deliberate case selection, no historic flood.
+8.3 Backups, migrations, release sequence, feature enablement and recovery runbook.
+8.4 Frontdesk/manager guides; explicit approval before main merge/push/deployment.
+
+Each numbered subphase has its own owner acceptance/start gate, not only each phase.
