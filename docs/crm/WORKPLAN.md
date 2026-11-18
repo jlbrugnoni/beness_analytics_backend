@@ -66,12 +66,19 @@ frontend lint passed. Owner accepted this checkpoint on 2026-11-18. Preparation
 is recorded in feature-branch commits; no push, deployment, production mutation or
 CRM schema change is included.
 
-The next step is Phase 0.1. Preparation is accepted; its detailed scope is being
-presented for explicit start approval. No CRM functionality or new permissions are implemented in preparation.
+Preparation is accepted and committed (backend2704cc0, frontend7289f71).
+Phase0.1 was explicitly approved to start and has now been accepted by the owner.
+Phase0.2 scope is being presented; work on it has not started.
+No CRM functionality or new permissions are implemented in preparation.
 
 ## Phase 0 — business definitions and agreed interface
 
 0.1 Confirm monthly categories, overlapping indicators and retained non-member definition.
+    Accepted by the owner. [Accepted specification](CLASSIFICATIONS_PHASE_0_1.md)
+    documents source behavior, six site/month snapshot comparisons, anonymized cases,
+    and D-01/D-02/D-03 decisions. D-03 now records the owner's attendance-and/or-
+    purchase rule for Retained and Abandoned non-members. Overall Phase0.1 is accepted;
+    this step has no code/data changes. Commit the accepted specification.
 0.2 Confirm case boundaries, cross-studio purchases, date-only scheduling, closure,
     awaiting-confirmation and do-not-contact behavior.
 0.3 Approve permission matrix and Clients dashboard, board and dialog layouts.
