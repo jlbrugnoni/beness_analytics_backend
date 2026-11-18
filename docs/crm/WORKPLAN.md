@@ -68,7 +68,9 @@ CRM schema change is included.
 
 Preparation is accepted and committed (backend2704cc0, frontend7289f71).
 Phase0.1 was explicitly approved to start and has now been accepted by the owner.
-Phase0.2 scope is being presented; work on it has not started.
+Phase0.2 and all six decisions, including site-wide do-not-contact handling, are
+accepted. Record its consolidated specification in a step commit. Phase0.3 scope
+is being presented; Phase0.3 has not started.
 No CRM functionality or new permissions are implemented in preparation.
 
 ## Phase 0 — business definitions and agreed interface
@@ -80,7 +82,9 @@ No CRM functionality or new permissions are implemented in preparation.
     purchase rule for Retained and Abandoned non-members. Overall Phase0.1 is accepted;
     this step has no code/data changes. Commit the accepted specification.
 0.2 Confirm case boundaries, cross-studio purchases, date-only scheduling, closure,
-    awaiting-confirmation and do-not-contact behavior.
+    awaiting-confirmation and do-not-contact behavior. Accepted by the owner;
+    [accepted decision record](CASE_RULES_PHASE_0_2.md). All six decisions and the
+    consolidated subphase are accepted; documentation only.
 0.3 Approve permission matrix and Clients dashboard, board and dialog layouts.
 Deliverable: versioned specification and testable acceptance criteria.
 
