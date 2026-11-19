@@ -69,8 +69,10 @@ CRM schema change is included.
 Preparation is accepted and committed (backend2704cc0, frontend7289f71).
 Phase0.1 was explicitly approved to start and has now been accepted by the owner.
 Phase0.2 and all six decisions, including site-wide do-not-contact handling, are
-accepted. Record its consolidated specification in a step commit. Phase0.3 scope
-is being presented; Phase0.3 has not started.
+accepted and committed (backend92b184f). Phase0.3, including its consolidated
+remainder, is accepted by the owner on2026-11-19. The design is permissions-first;
+role bundles remain editable, rather than hardcoded Frontdesk/Manager behavior.
+Phase1.1 scope is being presented and has not started.
 No CRM functionality or new permissions are implemented in preparation.
 
 ## Phase 0 — business definitions and agreed interface
@@ -86,11 +88,22 @@ No CRM functionality or new permissions are implemented in preparation.
     [accepted decision record](CASE_RULES_PHASE_0_2.md). All six decisions and the
     consolidated subphase are accepted; documentation only.
 0.3 Approve permission matrix and Clients dashboard, board and dialog layouts.
+    Accepted by the owner. [Accepted specification](PERMISSIONS_UI_PHASE_0_3.md)
+    captures accepted permissions-first direction and contact-user assignment
+    eligibility, including case/interaction read prerequisites. Explicit entire-site
+    and selected-studio union rules are also accepted. View colleagues' cases is an
+    accepted configurable read permission. Separate coverage interaction recording
+    is also accepted. Separate creation/claim/assignment/transfer permissions are
+    accepted. Colleague scheduling and own/colleague closure/reopening permissions
+    are accepted. The consolidated restriction/information-access/UI/acceptance
+    proposal and overall Phase0.3 are accepted; this step is documentation only.
 Deliverable: versioned specification and testable acceptance criteria.
 
 ## Phase 1 — permissions, scopes and shared classification services
 
 1.1 Audit all current dashboards/profile/search/export access paths and aggregates.
+    Next subphase; detailed scope to be approved before starting. No permission
+    implementation, user grant changes or production access in this audit.
 1.2 Add independent view, contact, create, self-assign, assign-others, studio-wide
     visibility, close/reopen, profile and dashboard-section permissions; preserve
     existing users through an explicit reviewed compatibility migration.
