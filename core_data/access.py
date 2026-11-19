@@ -2,7 +2,7 @@ from django.db.models import Q
 from django.conf import settings
 
 from .models import GroupAccessProfile, UserAccessProfile
-from .capabilities import ALL_CAPABILITIES, OPERATIONAL_CAPABILITIES
+from .capabilities import ALL_CAPABILITIES, OPERATIONAL_CAPABILITIES, CAPABILITY_REQUIREMENTS, evaluate_capabilities
 
 
 ACCESS_CAPABILITIES = list(ALL_CAPABILITIES)
@@ -86,6 +86,9 @@ def resolve_access_payload(user):
             if getattr(profile, capability):
                 sources[capability].append("user")
 
+    granted_capabilities = capabilities.copy()
+    capabilities, blocked = evaluate_capabilities(granted_capabilities, active=user.is_active)
+
     allowed_studios = list(profile.allowed_studios.select_related("site").all().order_by("site__name", "name"))
     allowed_site_ids = set(profile.allowed_sites.values_list("id", flat=True))
     allowed_site_ids.update(studio.site_id for studio in allowed_studios if studio.site_id)
@@ -104,6 +107,10 @@ def resolve_access_payload(user):
         "language": profile.language,
         "groups": [{"id": group.id, "name": group.name} for group in groups],
         "capabilities": capabilities,
+        "active": user.is_active,
+        "granted_capabilities": granted_capabilities,
+        "blocked_capabilities": blocked,
+        "capability_requirements": CAPABILITY_REQUIREMENTS,
         "capability_sources": sources,
         "finance": {
             "enabled": settings.FINANCE_ENABLED,
@@ -131,12 +138,18 @@ def user_has_capability(user, capability):
         return False
     if capability not in ACCESS_CAPABILITIES:
         return False
-    if user.is_superuser or (capability in OPERATIONAL_CAPABILITIES and user_has_global_access(user)):
+    if user.is_superuser:
         return True
     profile = get_or_create_user_access_profile(user)
-    if getattr(profile, capability):
-        return True
-    return any(group_capabilities(group)[capability] for group in user.groups.all())
+    granted = capability_payload(**{name: getattr(profile, name) for name in ACCESS_CAPABILITIES})
+    for group in user.groups.all():
+        for name, value in group_capabilities(group).items():
+            granted[name] = granted[name] or value
+    if user_has_global_access(user):
+        for name in OPERATIONAL_CAPABILITIES:
+            granted[name] = True
+    effective, _ = evaluate_capabilities(granted)
+    return effective[capability]
 
 
 def scoped_queryset_for_user(queryset, user, site_field="site_id", studio_field=None, include_null_studio=False):

@@ -72,9 +72,9 @@ Phase0.2 and all six decisions, including site-wide do-not-contact handling, are
 accepted and committed (backend92b184f). Phase0.3, including its consolidated
 remainder, is accepted by the owner on2026-11-19. The design is permissions-first;
 role bundles remain editable, rather than hardcoded Frontdesk/Manager behavior.
-Phase1.1 read-only audit is accepted by the owner. Its documentation is being
-committed; Phase1.2 scope is being presented and has not started. No implementation,
-grants or production operations were performed in the audit.
+Phase1.1 read-only audit is accepted by the owner. Its documentation was committed as `36c69ad`. Phase1.2 was explicitly approved
+and is accepted by the owner following the local permission test. No production operations
+or automatic grant changes were performed.
 No CRM functionality or new permissions are implemented in preparation.
 
 ## Phase 0 — business definitions and agreed interface
@@ -112,6 +112,8 @@ Deliverable: versioned specification and testable acceptance criteria.
 1.2 Add independent view, contact, create, self-assign, assign-others, studio-wide
     visibility, close/reopen, profile and dashboard-section permissions; preserve
     existing users through an explicit reviewed compatibility migration.
+    Implemented locally and accepted by the owner: [delivery and owner tests](PERMISSION_FOUNDATION_PHASE_1_2.md).
+    Additive default-false schema plus read-only compatibility preview; no automatic grants.
 1.3 Implement consistent studio-scoped access and assignment eligibility.
 1.4 Extract reusable analytics calculations without changing existing results.
 Acceptance: capability/scope/money tests and existing dashboard regression comparisons.

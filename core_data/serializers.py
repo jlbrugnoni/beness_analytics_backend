@@ -3,7 +3,7 @@ from django.contrib.auth.models import Group
 from rest_framework import serializers
 
 from .access import group_capabilities, resolve_access_payload, user_has_capability
-from .capabilities import FINANCE_CAPABILITIES
+from .capabilities import FINANCE_CAPABILITIES, FEATURE_CAPABILITIES
 from rest_framework.exceptions import PermissionDenied
 from .models import (
     AttendanceRawRow,
@@ -160,7 +160,7 @@ class GroupAccessProfileSerializer(serializers.ModelSerializer):
             "can_manage_users",
             "can_view_admin_logs",
             "revision", "expected_revision",
-        ] + list(FINANCE_CAPABILITIES)
+        ] + list(FINANCE_CAPABILITIES) + list(FEATURE_CAPABILITIES)
         read_only_fields = ["revision"]
 
     def validate(self, attrs):
@@ -192,7 +192,7 @@ class UserAccessProfileSerializer(serializers.ModelSerializer):
             "can_manage_users",
             "can_view_admin_logs",
             "revision", "expected_revision", "effective_access",
-        ] + list(FINANCE_CAPABILITIES)
+        ] + list(FINANCE_CAPABILITIES) + list(FEATURE_CAPABILITIES)
         read_only_fields = ["revision"]
 
     def validate(self, attrs):
@@ -206,7 +206,7 @@ class UserAccessProfileSerializer(serializers.ModelSerializer):
 
     def get_effective_access(self, obj):
         payload = resolve_access_payload(obj.user)
-        return {key: payload[key] for key in ("capabilities", "capability_sources", "finance")}
+        return {key: payload[key] for key in ("active", "capabilities", "granted_capabilities", "blocked_capabilities", "capability_requirements", "capability_sources", "finance")}
 
     def get_allowed_site_names(self, obj):
         return [site.name for site in obj.allowed_sites.all()]
