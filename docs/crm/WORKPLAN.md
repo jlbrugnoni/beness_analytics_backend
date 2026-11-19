@@ -72,7 +72,9 @@ Phase0.2 and all six decisions, including site-wide do-not-contact handling, are
 accepted and committed (backend92b184f). Phase0.3, including its consolidated
 remainder, is accepted by the owner on2026-11-19. The design is permissions-first;
 role bundles remain editable, rather than hardcoded Frontdesk/Manager behavior.
-Phase1.1 scope is being presented and has not started.
+Phase1.1 read-only audit is accepted by the owner. Its documentation is being
+committed; Phase1.2 scope is being presented and has not started. No implementation,
+grants or production operations were performed in the audit.
 No CRM functionality or new permissions are implemented in preparation.
 
 ## Phase 0 — business definitions and agreed interface
@@ -102,8 +104,11 @@ Deliverable: versioned specification and testable acceptance criteria.
 ## Phase 1 — permissions, scopes and shared classification services
 
 1.1 Audit all current dashboards/profile/search/export access paths and aggregates.
-    Next subphase; detailed scope to be approved before starting. No permission
-    implementation, user grant changes or production access in this audit.
+    Explicitly authorized and completed; [audit](ACCESS_AUDIT_PHASE_1_1.md) and
+    [route inventory](ACCESS_SURFACE_PHASE_1_1.md) are accepted by the owner.27 routes
+    inspected and19 local in-memory/read-only probes recorded. No permission
+    implementation, user grant changes or production access. Separate finance
+    working-tree changes are left untouched. Do not begin1.2 before its start gate.
 1.2 Add independent view, contact, create, self-assign, assign-others, studio-wide
     visibility, close/reopen, profile and dashboard-section permissions; preserve
     existing users through an explicit reviewed compatibility migration.
