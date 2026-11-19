@@ -27,7 +27,7 @@ from analytics.models import (
     ClientStudioWeeklyMetric,
     MembershipMonthStatus,
 )
-from core_data.access import scoped_queryset_for_user, user_has_capability
+from core_data.access import scoped_queryset_for_user, scoped_site_navigation_for_user, user_has_capability
 from core_data.attendance_repair import repair_attendance_staff_duplicates
 from core_data.models import (
     AttendanceClassMatch,
@@ -1136,7 +1136,7 @@ def client_directory_view(request):
         page = pages
     offset = (page - 1) * page_size
 
-    available_sites = scoped_queryset_for_user(
+    available_sites = scoped_site_navigation_for_user(
         Site.objects.all(),
         request.user,
         site_field="id",

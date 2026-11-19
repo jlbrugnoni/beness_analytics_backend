@@ -25,7 +25,7 @@ from .importers import (
     preview_report,
 )
 from .schedule_reconciliation import reconcile_scheduled_classes_from_templates
-from .access import get_or_create_user_access_profile, resolve_access_payload, scoped_queryset_for_user, user_has_capability
+from .access import get_or_create_user_access_profile, resolve_access_payload, scoped_queryset_for_user, scoped_site_navigation_for_user, user_has_capability
 from .permissions import CapabilityPermission
 from .models import (
     AttendanceRawRow,
@@ -277,6 +277,8 @@ class SiteViewSet(viewsets.ModelViewSet):
     write_capability = "can_edit_data"
 
     def get_queryset(self):
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return scoped_site_navigation_for_user(Site.objects.all(), self.request.user)
         return scoped_queryset_for_user(Site.objects.all(), self.request.user, site_field="id")
 
 
@@ -286,11 +288,23 @@ class StudioViewSet(viewsets.ModelViewSet):
     write_capability = "can_edit_data"
 
     def get_queryset(self):
-        return scoped_queryset_for_user(
+        queryset = scoped_queryset_for_user(
             Studio.objects.select_related("site").all(),
             self.request.user,
             studio_field="id",
         )
+        for parameter, field in (("site", "site_id"), ("studio", "pk")):
+            value = self.request.query_params.get(parameter)
+            if value is not None:
+                from rest_framework.exceptions import ValidationError as APIValidationError
+                try:
+                    identifier = int(value)
+                    if identifier <= 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise APIValidationError({parameter: "Select a valid location."})
+                queryset = queryset.filter(**{field: identifier})
+        return queryset
 
 
 class RoomViewSet(viewsets.ModelViewSet):

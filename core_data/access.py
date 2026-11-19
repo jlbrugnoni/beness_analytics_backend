@@ -1,7 +1,7 @@
 from django.db.models import Q
 from django.conf import settings
 
-from .models import GroupAccessProfile, UserAccessProfile
+from .models import GroupAccessProfile, UserAccessProfile, Studio
 from .capabilities import ALL_CAPABILITIES, OPERATIONAL_CAPABILITIES, CAPABILITY_REQUIREMENTS, evaluate_capabilities
 
 
@@ -56,7 +56,7 @@ def group_capabilities(group):
 
 
 def user_has_global_access(user):
-    if not user or not user.is_authenticated:
+    if not user or not user.is_authenticated or not user.is_active:
         return False
     return user.is_superuser or user.groups.filter(name="Admin").exists()
 
@@ -94,6 +94,9 @@ def resolve_access_payload(user):
     allowed_site_ids.update(studio.site_id for studio in allowed_studios if studio.site_id)
     allowed_sites = list(profile.allowed_sites.model.objects.filter(id__in=allowed_site_ids).order_by("name"))
 
+    effective_studios = list(authorized_studios(user).order_by("site__name", "name"))
+    explicit_site_ids = set(profile.allowed_sites.values_list("pk", flat=True))
+
     return {
         "user": {
             "id": user.id,
@@ -118,6 +121,17 @@ def resolve_access_payload(user):
                               and capabilities["can_view_money"]
                               and capabilities["can_view_finance"]),
         },
+        "location_scope": {
+            "has_global_access": user_has_global_access(user),
+            "explicit_site_ids": sorted(explicit_site_ids),
+            "selected_studio_ids": [studio.pk for studio in allowed_studios],
+            "effective_studio_ids": [studio.pk for studio in effective_studios],
+        },
+        "explicit_allowed_sites": [{"id": site.pk, "name": site.name}
+                                   for site in allowed_sites if site.pk in explicit_site_ids],
+        "effective_allowed_studios": [{"id": studio.pk, "name": studio.name, "site": studio.site_id,
+                                        "site_name": studio.site.name} for studio in effective_studios],
+        # Backward-compatible display containers, NOT whole-site authority.
         "allowed_sites": [{"id": site.id, "name": site.name} for site in allowed_sites],
         "allowed_studios": [
             {
@@ -152,19 +166,60 @@ def user_has_capability(user, capability):
     return effective[capability]
 
 
-def scoped_queryset_for_user(queryset, user, site_field="site_id", studio_field=None, include_null_studio=False):
+def location_grants(user):
+    """Read explicit grants afresh; navigation parents must never enter this set."""
+    if not user or not user.is_authenticated or not user.is_active:
+        return False, set(), set()
     if user_has_global_access(user):
-        return queryset
-    profile = get_or_create_user_access_profile(user)
-    studio_ids = list(profile.allowed_studios.values_list("id", flat=True))
-    site_ids = set(profile.allowed_sites.values_list("id", flat=True))
-    site_ids.update(profile.allowed_studios.values_list("site_id", flat=True))
+        return True, set(), set()
+    profile = UserAccessProfile.objects.filter(user=user).first()
+    if profile is None:
+        return False, set(), set()
+    return (False, set(profile.allowed_sites.values_list("pk", flat=True)),
+            set(profile.allowed_studios.values_list("pk", flat=True)))
 
+
+def scoped_queryset_for_user(queryset, user, site_field="site_id", studio_field=None, include_null_studio=False):
+    """Authorize whole-site OR selected-studio records, preserving caller filters.
+
+    A site-only record needs an explicit whole-site grant. A selected studio is
+    insufficient evidence of access to a site's clients, totals or null-studio data.
+    include_null_studio retains its signature for callers; only explicit sites may
+    expose null-studio records, never a studio's inferred parent.
+    """
+    global_access, site_ids, studio_ids = location_grants(user)
+    if global_access:
+        return queryset
+    allowed = Q(**{f"{site_field}__in": site_ids})
     if studio_field and studio_ids:
-        studio_filter = Q(**{f"{studio_field}__in": studio_ids})
-        if include_null_studio and site_ids:
-            studio_filter |= Q(**{f"{studio_field}__isnull": True, f"{site_field}__in": list(site_ids)})
-        return queryset.filter(studio_filter)
-    if site_ids:
-        return queryset.filter(**{f"{site_field}__in": list(site_ids)})
-    return queryset.none()
+        # Also match the canonical parent to fail closed on malformed cross-site rows.
+        studios_by_site = {}
+        for studio_id, site_id in Studio.objects.filter(pk__in=studio_ids).values_list("pk", "site_id"):
+            studios_by_site.setdefault(site_id, []).append(studio_id)
+        for site_id, ids in studios_by_site.items():
+            allowed |= Q(**{site_field: site_id, f"{studio_field}__in": ids})
+    return queryset.filter(allowed)
+
+
+def scoped_site_navigation_for_user(queryset, user, site_field="id"):
+    """Display-only site containers; not a record/object authorization helper."""
+    global_access, site_ids, studio_ids = location_grants(user)
+    if global_access:
+        return queryset
+    parents = Studio.objects.filter(pk__in=studio_ids).values_list("site_id", flat=True)
+    return queryset.filter(**{f"{site_field}__in": site_ids | set(parents)})
+
+
+def authorized_studios(user, *, site_id=None, studio_id=None):
+    """Requested filters intersect the authorized union; they never grant access."""
+    queryset = scoped_queryset_for_user(Studio.objects.select_related("site"), user, studio_field="pk")
+    if site_id is not None:
+        queryset = queryset.filter(site_id=site_id)
+    if studio_id is not None:
+        queryset = queryset.filter(pk=studio_id)
+    return queryset
+
+
+def user_can_access_studio(user, studio):
+    studio_id = getattr(studio, "pk", studio)
+    return bool(studio_id and authorized_studios(user, studio_id=studio_id).exists())

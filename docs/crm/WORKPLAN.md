@@ -115,6 +115,10 @@ Deliverable: versioned specification and testable acceptance criteria.
     Implemented locally and accepted by the owner: [delivery and owner tests](PERMISSION_FOUNDATION_PHASE_1_2.md).
     Additive default-false schema plus read-only compatibility preview; no automatic grants.
 1.3 Implement consistent studio-scoped access and assignment eligibility.
+    Implemented locally and accepted by the owner after the studio-scope preview:
+    [delivery and owner tests](LOCATION_ACCESS_PHASE_1_3.md). Shared scope rules,
+    display-only parents, recipient checks and protected assignee lookup are included.
+    Full dashboard/client API guards and response integration remain Phase1.4.
 1.4 Extract reusable analytics calculations without changing existing results.
 Acceptance: capability/scope/money tests and existing dashboard regression comparisons.
 

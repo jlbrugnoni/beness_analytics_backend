@@ -206,7 +206,7 @@ class UserAccessProfileSerializer(serializers.ModelSerializer):
 
     def get_effective_access(self, obj):
         payload = resolve_access_payload(obj.user)
-        return {key: payload[key] for key in ("active", "capabilities", "granted_capabilities", "blocked_capabilities", "capability_requirements", "capability_sources", "finance")}
+        return {key: payload[key] for key in ("active", "capabilities", "granted_capabilities", "blocked_capabilities", "capability_requirements", "capability_sources", "finance", "location_scope", "explicit_allowed_sites", "effective_allowed_studios")}
 
     def get_allowed_site_names(self, obj):
         return [site.name for site in obj.allowed_sites.all()]
