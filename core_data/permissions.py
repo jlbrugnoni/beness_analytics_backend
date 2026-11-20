@@ -7,6 +7,9 @@ class CapabilityPermission(BasePermission):
     message = "You do not have permission to perform this action."
 
     def has_permission(self, request, view):
+        alternatives = getattr(view, "read_capabilities_any", ())
+        if request.method in SAFE_METHODS and alternatives:
+            return any(user_has_capability(request.user, name) for name in alternatives)
         required = self.required_capability(request, view)
         if not required:
             return True

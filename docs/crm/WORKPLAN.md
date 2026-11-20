@@ -120,6 +120,11 @@ Deliverable: versioned specification and testable acceptance criteria.
     display-only parents, recipient checks and protected assignee lookup are included.
     Full dashboard/client API guards and response integration remain Phase1.4.
 1.4 Extract reusable analytics calculations without changing existing results.
+    Implemented locally and accepted by the owner on 2026-11-20:
+    [delivery and owner tests](ANALYTICS_ACCESS_PHASE_1_4.md). Includes the outstanding
+    endpoint guard inventory, selected studio client/history/aggregate/export contracts,
+    navigation guards, shared classification helpers and SQLite date grouping fix.
+    Existing-user compatibility grants remain an explicit production rollout review.
 Acceptance: capability/scope/money tests and existing dashboard regression comparisons.
 
 ## Phase 2 — read-only Clients dashboard

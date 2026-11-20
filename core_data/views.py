@@ -368,12 +368,15 @@ class RoomViewSet(viewsets.ModelViewSet):
 
 
 class ClientViewSet(viewsets.ModelViewSet):
+    read_capabilities_any = ("can_view_client_profiles", "can_upload_data")
     serializer_class = ClientSerializer
     permission_classes = [IsAuthenticated, CapabilityPermission]
     write_capability = "can_edit_data"
 
     def get_queryset(self):
-        return scoped_queryset_for_user(Client.objects.select_related("site").all(), self.request.user)
+        from .request_scope import scoped_clients, validate_requested_scope
+        validate_requested_scope(self.request)
+        return scoped_clients(self.request)
 
 
 class StaffMemberViewSet(viewsets.ModelViewSet):

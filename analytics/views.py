@@ -8,7 +8,7 @@ import re
 
 from django.db import transaction
 from django.http import HttpResponse
-from django.db.models import Count, DecimalField, F, Max, Min, OuterRef, Q, Subquery, Sum
+from django.db.models import DateTimeField, Count, DecimalField, F, Max, Min, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, renderer_classes
@@ -16,6 +16,9 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.response import Response
 
+from analytics.classification import membership_transition, post_expiration_activity
+from analytics.access import analytics_guard, has as analytics_has
+from core_data.request_scope import scope_queryset, scoped_clients
 from analytics.client_metrics import aggregate_client_monthly_metrics, week_start
 from analytics.churn_research import (
     CHURN_RESEARCH_FIELDS,
@@ -48,7 +51,8 @@ class CsvRenderer(BaseRenderer):
     format = "csv"
 
     def render(self, data, accepted_media_type=None, renderer_context=None):
-        return data
+        # Permission/validation errors must remain renderable for CSV requests.
+        return JSONRenderer().render(data) if isinstance(data, (dict, list)) else data
 
 
 def parse_date(value):
@@ -779,6 +783,9 @@ def canonical_purchase_history_rows(request, sales, service_purchases):
 
 def membership_history_row(request, status):
     purchase = status.source_purchase
+    hidden_source = bool(purchase and not filtered_services(ServicePurchase.objects.filter(pk=purchase.pk), request).exists())
+    if hidden_source:
+        purchase = None
     return {
         "id": status.id,
         "type": "membership",
@@ -804,7 +811,7 @@ def membership_history_row(request, status):
             if purchase and purchase.expiration_date
             else None
         ),
-        "amount": money_value(request, status.membership_value),
+        "amount": None if hidden_source else money_value(request, status.membership_value),
     }
 
 
@@ -825,9 +832,7 @@ def falsey_param(value):
     return str(value).lower() in {"0", "false", "no", "n"}
 
 
-@api_view(["GET"])
-@permission_classes([IsAuthenticated])
-def client_directory_view(request):
+def client_directory_data(request, export=False):
     period, start_month, end_month, selected_month = client_directory_period(request)
     metric_period, metric_start, metric_end = client_directory_metric_period(
         request,
@@ -838,11 +843,7 @@ def client_directory_view(request):
     search = (request.query_params.get("search") or "").strip()
     status_value = request.query_params.get("status")
 
-    clients = scoped_queryset_for_user(
-        Client.objects.select_related("site"),
-        request.user,
-        site_field="site_id",
-    )
+    clients = scoped_clients(request)
     if site_id:
         clients = clients.filter(site_id=site_id)
     if search:
@@ -853,9 +854,9 @@ def client_directory_view(request):
             | Q(phone__icontains=search)
         )
 
-    population_period_scope = scoped_queryset_for_user(
+    population_period_scope = scope_queryset(
         ClientStudioMonthlyMetric.objects.select_related("studio", "client"),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -887,12 +888,12 @@ def client_directory_view(request):
     client_ids = [row["id"] for row in client_rows]
 
     current_month = month_start(date.today())
-    continuity_status_scope = scoped_queryset_for_user(
+    continuity_status_scope = scope_queryset(
         MembershipMonthStatus.objects.filter(
             client_id__in=client_ids,
             month__lte=current_month,
         ),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -904,9 +905,9 @@ def client_directory_view(request):
         continuity_statuses_by_client.setdefault(status.client_id, []).append(status)
     status_context = status_context_key(status_value, start_month, end_month)
 
-    lifetime_metrics = scoped_queryset_for_user(
+    lifetime_metrics = scope_queryset(
         ClientStudioMonthlyMetric.objects.filter(client_id__in=client_ids),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -925,18 +926,18 @@ def client_directory_view(request):
     for metric in lifetime_metrics.iterator():
         lifetime_metrics_by_client.setdefault(metric.client_id, []).append(metric)
 
-    weekly_base_scope = scoped_queryset_for_user(
+    weekly_base_scope = scope_queryset(
         ClientStudioWeeklyMetric.objects.all(),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
     )
     if site_id:
         weekly_base_scope = weekly_base_scope.filter(site_id=site_id)
-    attendance_anchor_scope = scoped_queryset_for_user(
+    attendance_anchor_scope = scope_queryset(
         AttendanceVisit.objects.filter(is_active=True),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="visit_studio_id",
     )
@@ -1168,7 +1169,7 @@ def client_directory_view(request):
         "pages": pages,
         "ordering": f"-{sort_field}" if descending else sort_field,
         "rankings": rankings,
-        "results": rows[offset:offset + page_size],
+        "results": rows if export else rows[offset:offset + page_size],
         "filters": {
             "sites": list(available_sites),
             "studios": [
@@ -1190,16 +1191,47 @@ def client_directory_view(request):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
+def client_directory_view(request):
+    return client_directory_data(request)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+@analytics_guard
+def client_export_view(request):
+    rows = client_directory_data(request, export=True).data["results"]
+    fields = ["client", "mindbody_id", "email", "phone", "site", "membership_status", "health_labels",
+              "primary_studio", "last_visit_date", "days_since_last_visit", "attended_visits", "active_weeks",
+              "regularity_8_weeks", "average_visits_per_active_week_8", "current_attendance_streak", "consecutive_inactive_weeks",
+              "total_membership_months", "current_membership_streak_months", "tracked_purchase_count", "client_since",
+              "total_bookings", "attendance_rate", "no_show_rate", "late_cancel_rate"]
+    if can_view_money(request):
+        fields.append("total_spending")
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="clients.csv"'
+    writer = csv.DictWriter(response, fieldnames=fields, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        # Treat imported names/contact text as text, not executable spreadsheet formulas.
+        clean = {key: ("'" + value if isinstance(value, str) and value.startswith(("=", "+", "-", "@")) else value)
+                 for key, value in row.items()}
+        import json
+        clean = {key: json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else value for key, value in clean.items()}
+        writer.writerow(clean)
+    response["X-Analytics-Scope"] = "authorized_selected_studios"
+    return response
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+@analytics_guard
 def client_search_view(request):
     query = (request.query_params.get("q") or "").strip()
     if len(query) < 2:
         return Response({"results": []})
 
-    clients = scoped_queryset_for_user(
-        Client.objects.select_related("site"),
-        request.user,
-        site_field="site_id",
-    ).filter(
+    clients = scoped_clients(request).filter(
         Q(name__icontains=query)
         | Q(mindbody_id__icontains=query)
     ).order_by("name")[:8]
@@ -1222,6 +1254,7 @@ def client_search_view(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 @renderer_classes([JSONRenderer, CsvRenderer])
+@analytics_guard
 def churn_research_dataset_view(request):
     month_from = parse_research_month(
         request.query_params.get("month_from") or request.query_params.get("from")
@@ -1262,13 +1295,10 @@ def churn_research_dataset_view(request):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def client_profile_view(request, client_id):
     client = (
-        scoped_queryset_for_user(
-            Client.objects.select_related("site"),
-            request.user,
-            site_field="site_id",
-        )
+        scoped_clients(request)
         .filter(id=client_id)
         .first()
     )
@@ -1276,12 +1306,12 @@ def client_profile_view(request, client_id):
         return Response({"detail": "Client not found."}, status=404)
 
     period, start_month, end_month, selected_month = client_directory_period(request)
-    lifetime_metrics = scoped_queryset_for_user(
+    lifetime_metrics = scope_queryset(
         ClientStudioMonthlyMetric.objects.filter(
             client_id=client.id,
             site_id=client.site_id,
         ),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -1299,9 +1329,9 @@ def client_profile_view(request, client_id):
     else:
         selected_rows = lifetime_rows
 
-    profile_attendance_anchor_scope = scoped_queryset_for_user(
+    profile_attendance_anchor_scope = scope_queryset(
         AttendanceVisit.objects.filter(site_id=client.site_id, is_active=True),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="visit_studio_id",
     )
@@ -1316,21 +1346,21 @@ def client_profile_view(request, client_id):
         )
     else:
         profile_weekly_client_scope = profile_weekly_client_scope.none()
-    weekly_metrics = list(scoped_queryset_for_user(
+    weekly_metrics = list(scope_queryset(
         profile_weekly_client_scope,
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
     ))
 
-    statuses = scoped_queryset_for_user(
+    statuses = scope_queryset(
         MembershipMonthStatus.objects.select_related(
             "source_purchase__pricing_option",
             "source_purchase__studio",
             "studio",
         ).filter(client_id=client.id, site_id=client.site_id),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -1344,6 +1374,8 @@ def client_profile_view(request, client_id):
         reverse=True,
     )[0] if status_rows else None
     source_purchase = membership.source_purchase if membership else None
+    if source_purchase and not filtered_services(ServicePurchase.objects.filter(pk=source_purchase.pk), request).exists():
+        source_purchase = None
     can_see_money = can_view_money(request)
     selected_summary = client_profile_summary(
         selected_rows,
@@ -1447,13 +1479,10 @@ def client_profile_view(request, client_id):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def client_history_view(request, client_id):
     client = (
-        scoped_queryset_for_user(
-            Client.objects.select_related("site"),
-            request.user,
-            site_field="site_id",
-        )
+        scoped_clients(request)
         .filter(id=client_id)
         .first()
     )
@@ -1470,42 +1499,42 @@ def client_history_view(request, client_id):
     if history_type not in allowed_types:
         return Response({"detail": "Invalid history type."}, status=400)
 
-    attendance = scoped_queryset_for_user(
+    attendance = scope_queryset(
         AttendanceVisit.objects.select_related(
             "visit_studio",
             "staff_member",
             "pricing_option",
         ).filter(client_id=client.id, site_id=client.site_id, is_active=True),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="visit_studio_id",
     )
-    service_purchases = scoped_queryset_for_user(
+    service_purchases = scope_queryset(
         ServicePurchase.objects.select_related(
             "studio",
             "pricing_option",
         ).filter(client_id=client.id, site_id=client.site_id),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
     )
-    general_sales = scoped_queryset_for_user(
+    general_sales = scope_queryset(
         SaleLine.objects.select_related("studio").filter(
             client_id=client.id,
             site_id=client.site_id,
         ),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
     )
-    memberships = scoped_queryset_for_user(
+    memberships = scope_queryset(
         MembershipMonthStatus.objects.select_related(
             "studio",
             "source_purchase__pricing_option",
         ).filter(client_id=client.id, site_id=client.site_id),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -1568,16 +1597,25 @@ def client_history_view(request, client_id):
 
 
 def filtered_by_site(queryset, request):
-    queryset = scoped_queryset_for_user(queryset, request.user)
-    site_id = request.query_params.get("site")
-    if site_id:
-        queryset = queryset.filter(site_id=site_id)
+    from core_data.access import location_grants
+    global_access, sites, _ = location_grants(request.user)
+    if queryset.model is PricingOption:
+        # Site-level catalogue entries are visible through actual in-scope usage.
+        observed = Q(pk__in=filtered_attendance(AttendanceVisit.objects.all(), request).values("pricing_option_id")) | Q(pk__in=filtered_services(ServicePurchase.objects.all(), request).values("pricing_option_id"))
+        if not global_access:
+            queryset = queryset.filter(Q(site_id__in=sites) | observed)
+        if request.query_params.get("studio"):
+            queryset = queryset.filter(observed)
+    else:
+        queryset = scope_queryset(queryset, request)
+    if request.query_params.get("site"):
+        queryset = queryset.filter(site_id=request.query_params["site"])
     return queryset
 
 
 def filtered_attendance(queryset, request):
     queryset = queryset.filter(is_active=True)
-    queryset = scoped_queryset_for_user(queryset, request.user, site_field="site_id", studio_field="visit_studio_id")
+    queryset = scope_queryset(queryset, request, site_field="site_id", studio_field="visit_studio_id")
     site_id = request.query_params.get("site")
     if site_id:
         queryset = queryset.filter(site_id=site_id)
@@ -1588,7 +1626,7 @@ def filtered_attendance(queryset, request):
 
 
 def filtered_sales(queryset, request):
-    queryset = scoped_queryset_for_user(queryset, request.user, site_field="site_id", studio_field="studio_id")
+    queryset = scope_queryset(queryset, request, site_field="site_id", studio_field="studio_id")
     site_id = request.query_params.get("site")
     if site_id:
         queryset = queryset.filter(site_id=site_id)
@@ -1599,7 +1637,7 @@ def filtered_sales(queryset, request):
 
 
 def filtered_services(queryset, request):
-    queryset = scoped_queryset_for_user(queryset, request.user, site_field="site_id", studio_field="studio_id")
+    queryset = scope_queryset(queryset, request, site_field="site_id", studio_field="studio_id")
     site_id = request.query_params.get("site")
     if site_id:
         queryset = queryset.filter(site_id=site_id)
@@ -1610,7 +1648,7 @@ def filtered_services(queryset, request):
 
 
 def filtered_schedule(queryset, request):
-    queryset = scoped_queryset_for_user(queryset, request.user, site_field="site_id", studio_field="studio_id")
+    queryset = scope_queryset(queryset, request, site_field="site_id", studio_field="studio_id")
     site_id = request.query_params.get("site")
     if site_id:
         queryset = queryset.filter(site_id=site_id)
@@ -1621,19 +1659,16 @@ def filtered_schedule(queryset, request):
 
 
 def filtered_closures(queryset, request):
-    queryset = scoped_queryset_for_user(
-        queryset,
-        request.user,
-        studio_field="studio_id",
-        include_null_studio=True,
-    )
-    site_id = request.query_params.get("site")
-    if site_id:
-        queryset = queryset.filter(site_id=site_id)
-    studio_id = request.query_params.get("studio")
-    if studio_id:
-        queryset = queryset.filter(Q(studio_id=studio_id) | Q(studio__isnull=True))
-    return queryset
+    # Calendar closures explicitly apply to authorized studios, including a site's
+    # all-studio closure. This is not authority to read site-wide client data.
+    from core_data.access import authorized_studios
+    studios = authorized_studios(request.user, site_id=request.query_params.get("site") or None,
+                                 studio_id=request.query_params.get("studio") or None)
+    ids = studios.values("pk")
+    sites = studios.values("site_id")
+    return queryset.filter(
+        Q(studio_id__in=ids) | Q(studio__isnull=True, site_id__in=sites)
+    ).filter(Q(room__isnull=True) | Q(room__studio_id__in=ids))
 
 
 def money_sum(queryset, field):
@@ -1651,7 +1686,7 @@ def ratio_money(numerator, denominator):
 
 
 def can_view_money(request):
-    return user_has_capability(request.user, "can_view_money")
+    return analytics_has(request, "can_view_money")
 
 
 def capability_error(request, capability):
@@ -1747,9 +1782,18 @@ def count_rows(queryset, group_field, label="name", limit=20):
     return [{label: row[group_field] or "N/A", "total": row["total"]} for row in rows]
 
 
+def date_projection(queryset, field):
+    model = queryset.model
+    for name in field.split("__"):
+        definition = model._meta.get_field(name)
+        if definition.is_relation:
+            model = definition.related_model
+    return TruncDate(field) if isinstance(definition, DateTimeField) else F(field)
+
+
 def date_money_rows(queryset, date_field, amount_field):
     rows = (
-        queryset.annotate(day=TruncDate(date_field))
+        queryset.annotate(day=date_projection(queryset, date_field))
         .values("day")
         .annotate(total=money_annotation(amount_field), count=Count("id"))
         .order_by("day")
@@ -1766,7 +1810,7 @@ def date_money_rows(queryset, date_field, amount_field):
 
 def date_count_rows(queryset, date_field):
     rows = (
-        queryset.annotate(day=TruncDate(date_field))
+        queryset.annotate(day=date_projection(queryset, date_field))
         .values("day")
         .annotate(total=Count("id"))
         .order_by("day")
@@ -1844,7 +1888,7 @@ def scheduled_attendance_hour_rows(request, start, end, attended_only=False):
         return []
 
     class_ids = list(scheduled_classes.values_list("id", flat=True))
-    matches = AttendanceClassMatch.objects.filter(scheduled_class_id__in=class_ids)
+    matches = AttendanceClassMatch.objects.filter(scheduled_class_id__in=class_ids, attendance_visit_id__in=filtered_attendance(AttendanceVisit.objects.all(), request).values("pk"))
     if attended_only:
         matches = matches.filter(
             attendance_visit__is_active=True,
@@ -2190,20 +2234,14 @@ def rebuild_membership_month(site_id, target_month):
     for client_id in relevant_client_ids:
         current = current_members.get(client_id)
         previous = previous_members.get(client_id)
+        status = membership_transition(bool(current), bool(previous), client_id in historical_members)
         if current and previous:
-            status = MembershipMonthStatus.STATUS_RETAINED
             studio_id = current["studio_id"] or previous["studio_id"]
             studio_method = current["studio_method"] if current["studio_id"] else previous["studio_method"]
         elif current:
-            status = (
-                MembershipMonthStatus.STATUS_REACTIVATED
-                if client_id in historical_members
-                else MembershipMonthStatus.STATUS_NEW
-            )
             studio_id = current["studio_id"]
             studio_method = current["studio_method"]
         else:
-            status = MembershipMonthStatus.STATUS_NOT_RENEWED
             studio_id = previous["studio_id"]
             studio_method = previous["studio_method"]
 
@@ -2289,14 +2327,14 @@ def membership_status_queryset(request, start=None, end=None):
         "source_purchase",
         "source_purchase__pricing_option",
     ).filter(month__in=months)
-    queryset = filtered_by_site(queryset, request)
+    queryset = filtered_services(queryset, request)
     studio_id = request.query_params.get("studio")
     if studio_id:
         queryset = queryset.filter(studio_id=studio_id)
     return start, end, months, queryset
 
 
-def membership_history_for_statuses(statuses):
+def membership_history_for_statuses(statuses, request=None):
     status_rows = list(statuses)
     site_ids = {status.site_id for status in status_rows}
     client_ids = {status.client_id for status in status_rows}
@@ -2304,7 +2342,7 @@ def membership_history_for_statuses(statuses):
         return status_rows, {}
 
     rows = (
-        ServicePurchase.objects.filter(
+        (filtered_services(ServicePurchase.objects.all(), request) if request else ServicePurchase.objects.all()).filter(
             site_id__in=site_ids,
             client_id__in=client_ids,
             pricing_option__track_retention=True,
@@ -2322,7 +2360,7 @@ def membership_history_for_statuses(statuses):
         for row in rows
     }
     purchases = (
-        ServicePurchase.objects.filter(
+        (filtered_services(ServicePurchase.objects.all(), request) if request else ServicePurchase.objects.all()).filter(
             site_id__in=site_ids,
             client_id__in=client_ids,
             pricing_option__track_retention=True,
@@ -2338,7 +2376,7 @@ def membership_history_for_statuses(statuses):
     return status_rows, history
 
 
-def not_renewed_activity_for_statuses(status_rows):
+def not_renewed_activity_for_statuses(status_rows, request=None):
     eligible = [
         status for status in status_rows
         if status.status == MembershipMonthStatus.STATUS_NOT_RENEWED
@@ -2354,7 +2392,7 @@ def not_renewed_activity_for_statuses(status_rows):
     client_ids = {status.client_id for status in eligible}
 
     attendance_rows = (
-        AttendanceVisit.objects.filter(
+        (filtered_attendance(AttendanceVisit.objects.all(), request) if request else AttendanceVisit.objects.all()).filter(
             site_id__in=site_ids,
             client_id__in=client_ids,
             visit_date__range=(min_date, max_date),
@@ -2386,12 +2424,7 @@ def not_renewed_activity_for_statuses(status_rows):
             if visit.pricing_option
         })
 
-        if paid_visits:
-            activity_status = "attending_paid"
-        elif unpaid_visits:
-            activity_status = "attending_unpaid"
-        else:
-            activity_status = "inactive"
+        activity_status = post_expiration_activity(len(paid_visits), len(unpaid_visits))
 
         activity[status.id] = {
             "not_renewed_activity_status": activity_status,
@@ -2464,7 +2497,7 @@ def serialize_membership_status(status, membership_history=None, not_renewed_act
         "expiration_date": purchase.expiration_date.isoformat() if purchase and purchase.expiration_date else None,
         "membership_days": status.membership_days,
         "previous_membership_days": status.previous_membership_days,
-        "total_amount": decimal_value(status.membership_value),
+        "total_amount": None if getattr(status, "source_details_hidden", False) else decimal_value(status.membership_value),
         "tracked_membership_purchase_count": history.get("purchase_count", 0),
         "first_membership_purchase_date": first_sale_date.isoformat() if first_sale_date else None,
         "last_membership_purchase_date": last_sale_date.isoformat() if last_sale_date else None,
@@ -2474,15 +2507,30 @@ def serialize_membership_status(status, membership_history=None, not_renewed_act
     }
 
 
-def serialize_membership_status_rows(statuses):
-    status_rows, membership_history = membership_history_for_statuses(statuses)
-    not_renewed_activity = not_renewed_activity_for_statuses(status_rows)
-    return [
-        apply_not_renewed_priority(
-            serialize_membership_status(row, membership_history, not_renewed_activity)
-        )
-        for row in status_rows
-    ]
+def serialize_membership_status_rows(statuses, request=None):
+    from copy import copy
+    statuses = list(statuses)
+    if request:
+        visible = set(filtered_services(ServicePurchase.objects.filter(pk__in=[s.source_purchase_id for s in statuses]), request).values_list("pk", flat=True))
+        sanitized = []
+        for status in statuses:
+            status = copy(status)
+            if status.source_purchase_id and status.source_purchase_id not in visible:
+                status.source_purchase = None
+                status.membership_value = None
+                status.source_details_hidden = True
+            sanitized.append(status)
+        statuses = sanitized
+    status_rows, membership_history = membership_history_for_statuses(statuses, request=request)
+    not_renewed_activity = not_renewed_activity_for_statuses(status_rows, request=request)
+    rows = []
+    for status in status_rows:
+        row = serialize_membership_status(status, membership_history, not_renewed_activity)
+        if request and not can_view_money(request):
+            for field in ("total_amount", "lifetime_membership_value", "post_expiration_revenue"):
+                row[field] = None
+        rows.append(apply_not_renewed_priority(row))
+    return rows
 
 
 def parse_iso_date(value):
@@ -2593,15 +2641,14 @@ def sort_not_renewed_rows(rows):
 
 def new_non_member_purchase_rows(request, start, end, exclude_client_months=None):
     first_non_trial_sale_date = (
-        ServicePurchase.objects.filter(
-            client_id=OuterRef("client_id"),
-            pricing_option__is_trial_class=False,
+        filtered_services(ServicePurchase.objects.all(), request).filter(
+            client_id=OuterRef("client_id"), pricing_option__is_trial_class=False,
         )
         .order_by("sale_date", "id")
         .values("sale_date")[:1]
     )
     purchases = (
-        filtered_by_site(
+        filtered_services(
             ServicePurchase.objects.select_related(
                 "client",
                 "pricing_option",
@@ -2673,9 +2720,9 @@ def new_non_member_purchase_rows(request, start, end, exclude_client_months=None
     return sorted(rows, key=lambda row: (row["sale_date"], row["client"]))
 
 
-def not_renewed_activity_summary(statuses):
+def not_renewed_activity_summary(statuses, request=None):
     status_rows = list(statuses)
-    activity = not_renewed_activity_for_statuses(status_rows)
+    activity = not_renewed_activity_for_statuses(status_rows, request=request)
     summary = {
         "inactive": 0,
         "attending_unpaid": 0,
@@ -2699,7 +2746,7 @@ def not_renewed_activity_summary(statuses):
 def retention_groups(request):
     start, end, _, _, services = base_querysets(request)
     services = services.filter(pricing_option__track_retention=True)
-    site_filtered_purchases = filtered_by_site(
+    site_filtered_purchases = filtered_services(
         ServicePurchase.objects.filter(pricing_option__track_retention=True),
         request,
     )
@@ -2774,12 +2821,13 @@ def summary_payload(request, start=None, end=None):
             "sale_lines": sales.count(),
             "service_purchases": services.count(),
         },
-        "site_count": Site.objects.count(),
+        "site_count": scoped_site_navigation_for_user(Site.objects.all(), request.user).count(),
     }
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def summary_view(request):
     return Response(summary_payload(request))
 
@@ -2812,11 +2860,14 @@ def revenue_payload(request, start=None, end=None):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def revenue_view(request):
     return Response(revenue_payload(request))
 
 
 def trial_conversion_payload(request, start=None, end=None, conversion_window_days=30, row_limit=200):
+    if not user_has_capability(request.user, "can_view_client_profiles"):
+        row_limit = 0
     start, end = date_bounds(request, start=start, end=end)
     trial_visits = filtered_attendance(
         AttendanceVisit.objects.select_related(
@@ -2968,6 +3019,7 @@ def trial_conversion_payload(request, start=None, end=None, conversion_window_da
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def trial_conversion_view(request):
     return Response(trial_conversion_payload(request))
 
@@ -3004,11 +3056,14 @@ def attendance_payload(request, start=None, end=None):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def attendance_view(request):
     return Response(attendance_payload(request))
 
 
 def retention_payload(request, start=None, end=None, sample_limit=25):
+    if not user_has_capability(request.user, "can_view_client_profiles"):
+        sample_limit = 0
     start, end, months, statuses = membership_status_queryset(request, start=start, end=end)
     previous_members = statuses.filter(previous_month_member=True).count()
     current_members = statuses.filter(current_month_member=True).count()
@@ -3026,7 +3081,7 @@ def retention_payload(request, start=None, end=None, sample_limit=25):
     not_renewed = statuses.filter(status=MembershipMonthStatus.STATUS_NOT_RENEWED)
     not_renewed_count = not_renewed.count()
     not_renewed_unassigned_studio = not_renewed.filter(studio__isnull=True).count()
-    not_renewed_activity = not_renewed_activity_summary(not_renewed)
+    not_renewed_activity = not_renewed_activity_summary(not_renewed, request=request)
     tracked_products = filtered_by_site(PricingOption.objects.filter(track_retention=True), request).count()
     current_members_by_month = {
         row["month"].isoformat(): row["total"]
@@ -3048,7 +3103,7 @@ def retention_payload(request, start=None, end=None, sample_limit=25):
             "name": row["source_purchase__pricing_option__name"] or "N/A",
             "total": row["total"],
         }
-        for row in statuses.filter(current_month_member=True)
+        for row in statuses.filter(current_month_member=True, source_purchase_id__in=filtered_services(ServicePurchase.objects.all(), request).values("pk"))
         .values("source_purchase__pricing_option__name")
         .annotate(total=Count("id"))
         .order_by("-total")
@@ -3062,7 +3117,7 @@ def retention_payload(request, start=None, end=None, sample_limit=25):
     not_renewed_sample_rows = []
     if sample_limit:
         not_renewed_sample_rows = sort_not_renewed_rows(
-            serialize_membership_status_rows(not_renewed.order_by("client__name"))
+            serialize_membership_status_rows(not_renewed.order_by("client__name"), request=request)
         )[:sample_limit]
 
     return {
@@ -3088,7 +3143,7 @@ def retention_payload(request, start=None, end=None, sample_limit=25):
         "not_renewed_post_expiration_revenue": not_renewed_activity["revenue"] if can_view_money(request) else None,
         "renewal_rate": percentage(retained, previous_members),
         "churn_rate": percentage(not_renewed_count, previous_members),
-        "not_renewed_value": money_value(request, money_sum(not_renewed, "membership_value")),
+        "not_renewed_value": money_value(request, money_sum(not_renewed.filter(source_purchase_id__in=filtered_services(ServicePurchase.objects.all(), request).values("pk")), "membership_value")),
         "current_month_members_by_month": current_members_by_month,
         "current_member_mix": current_member_mix,
         "not_renewed_members_by_month": not_renewed_members_by_month,
@@ -3096,14 +3151,14 @@ def retention_payload(request, start=None, end=None, sample_limit=25):
         "renewal_rate_by_month": renewal_rate_by_month,
         "not_renewed_clients": mask_membership_money_rows(request, not_renewed_sample_rows),
         "retained_samples": mask_membership_money_rows(request, serialize_membership_status_rows(
-            statuses.filter(status=MembershipMonthStatus.STATUS_RETAINED).order_by("month", "client__name")[:sample_limit]
+            statuses.filter(status=MembershipMonthStatus.STATUS_RETAINED).order_by("month", "client__name")[:sample_limit], request=request
         )),
         "new_member_samples": mask_membership_money_rows(request, serialize_membership_status_rows(
-            statuses.filter(status=MembershipMonthStatus.STATUS_NEW).order_by("month", "client__name")[:sample_limit]
+            statuses.filter(status=MembershipMonthStatus.STATUS_NEW).order_by("month", "client__name")[:sample_limit], request=request
         )),
         "new_non_member_samples": new_non_member_rows[:sample_limit],
         "reactivated_samples": mask_membership_money_rows(request, serialize_membership_status_rows(
-            statuses.filter(status=MembershipMonthStatus.STATUS_REACTIVATED).order_by("month", "client__name")[:sample_limit]
+            statuses.filter(status=MembershipMonthStatus.STATUS_REACTIVATED).order_by("month", "client__name")[:sample_limit], request=request
         )),
         "definition": (
             "La retencion mensual usa snapshots. Un cliente cuenta como miembro de un mes si tuvo al menos "
@@ -3115,12 +3170,14 @@ def retention_payload(request, start=None, end=None, sample_limit=25):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def retention_view(request):
     return Response(retention_payload(request))
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def retention_followup_view(request):
     start, end, _, statuses = membership_status_queryset(request)
     status_value = request.query_params.get("status", "not_renewed")
@@ -3146,7 +3203,7 @@ def retention_followup_view(request):
         queryset = statuses.filter(status=status_map.get(status_value, MembershipMonthStatus.STATUS_NOT_RENEWED))
         rows = mask_membership_money_rows(
             request,
-            serialize_membership_status_rows(queryset.order_by("month", "client__name")),
+            serialize_membership_status_rows(queryset.order_by("month", "client__name"), request=request),
         )
 
     if search:
@@ -3203,15 +3260,16 @@ def serialize_retention_activity_visit(request, visit):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def retention_followup_activity_view(request, snapshot_id):
-    statuses = scoped_queryset_for_user(
+    statuses = scope_queryset(
         MembershipMonthStatus.objects.select_related(
             "client",
             "site",
             "studio",
             "source_purchase",
         ),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -3224,6 +3282,8 @@ def retention_followup_activity_view(request, snapshot_id):
             {"detail": "Activity details are available only for not renewed snapshots."},
             status=400,
         )
+    if status.source_purchase_id and not filtered_services(ServicePurchase.objects.filter(pk=status.source_purchase_id), request).exists():
+        return Response({"detail": "Source purchase details are outside the selected scope."}, status=404)
     if not status.source_purchase or not status.source_purchase.expiration_date:
         return Response(
             {"detail": "The membership expiration date is unavailable for this snapshot."},
@@ -3235,9 +3295,9 @@ def retention_followup_activity_view(request, snapshot_id):
     later_start = followup_end + timedelta(days=1)
     later_end = timezone.localdate()
     visits = (
-        scoped_queryset_for_user(
+        scope_queryset(
             AttendanceVisit.objects.filter(is_active=True),
-            request.user,
+            request,
             site_field="site_id",
             studio_field="visit_studio_id",
         )
@@ -3306,10 +3366,11 @@ def retention_followup_activity_view(request, snapshot_id):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def retention_purchase_history_view(request, snapshot_id):
-    statuses = scoped_queryset_for_user(
+    statuses = scope_queryset(
         MembershipMonthStatus.objects.select_related("client", "site"),
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -3319,9 +3380,9 @@ def retention_purchase_history_view(request, snapshot_id):
         return Response({"detail": "Retention snapshot not found."}, status=404)
 
     purchases = (
-        scoped_queryset_for_user(
+        scope_queryset(
             ServicePurchase.objects.all(),
-            request.user,
+            request,
             site_field="site_id",
             studio_field="studio_id",
             include_null_studio=True,
@@ -3364,11 +3425,12 @@ def retention_purchase_history_view(request, snapshot_id):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def retention_client_purchase_history_view(request, client_id):
     purchases = (
-        scoped_queryset_for_user(
+        scope_queryset(
             ServicePurchase.objects.select_related("client", "pricing_option", "studio"),
-            request.user,
+            request,
             site_field="site_id",
             studio_field="studio_id",
             include_null_studio=True,
@@ -3409,6 +3471,7 @@ def retention_client_purchase_history_view(request, client_id):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def rebuild_membership_months_view(request):
     denied = capability_error(request, "can_edit_data")
     if denied:
@@ -3445,6 +3508,7 @@ def rebuild_membership_months_view(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def rebuild_client_metrics_view(request):
     denied = capability_error(request, "can_reset_data")
     if denied:
@@ -3632,6 +3696,7 @@ def rebuild_attendance_class_matches(site_id=None, studio_id=None, start=None, e
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def rebuild_attendance_class_matches_view(request):
     denied = capability_error(request, "can_edit_data")
     if denied:
@@ -3717,7 +3782,7 @@ def serialize_unresolved_match(match, request=None):
         "match_method": match.match_method,
         "confidence": decimal_value(match.confidence),
         "notes": match.notes,
-        "candidate_class_ids": match.candidate_class_ids or [],
+        "candidate_class_ids": [candidate.pk for candidate in candidates],
         "attendance_visit": {
             "id": visit.id,
             "site": visit.site.name,
@@ -3738,6 +3803,7 @@ def serialize_unresolved_match(match, request=None):
 
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def unresolved_attendance_matches_view(request):
     if request.method == "POST":
         denied = capability_error(request, "can_edit_data")
@@ -3750,15 +3816,15 @@ def unresolved_attendance_matches_view(request):
             return Response({"error": "match and scheduled_class are required."}, status=400)
 
         try:
-            match_queryset = scoped_queryset_for_user(
+            match_queryset = scope_queryset(
                 AttendanceClassMatch.objects.select_related("attendance_visit"),
-                request.user,
+                request,
                 site_field="attendance_visit__site_id",
                 studio_field="attendance_visit__visit_studio_id",
             )
-            scheduled_queryset = scoped_queryset_for_user(
+            scheduled_queryset = scope_queryset(
                 ScheduledClass.objects.all(),
-                request.user,
+                request,
                 site_field="site_id",
                 studio_field="studio_id",
             )
@@ -3802,9 +3868,9 @@ def unresolved_attendance_matches_view(request):
             AttendanceClassMatch.METHOD_UNMATCHED,
         ],
     )
-    queryset = scoped_queryset_for_user(
+    queryset = scope_queryset(
         queryset,
-        request.user,
+        request,
         site_field="attendance_visit__site_id",
         studio_field="attendance_visit__visit_studio_id",
     )
@@ -3871,7 +3937,7 @@ def occupation_payload(request, start=None, end=None, slot_limit=100):
     ]
     available_class_ids = [scheduled_class.id for scheduled_class in available_classes]
     class_match_rows = (
-        AttendanceClassMatch.objects.filter(scheduled_class_id__in=available_class_ids)
+        AttendanceClassMatch.objects.filter(scheduled_class_id__in=available_class_ids, attendance_visit_id__in=attendance.values("pk"))
         .values(
             "scheduled_class_id",
             "attendance_visit__is_active",
@@ -3973,6 +4039,7 @@ def occupation_payload(request, start=None, end=None, slot_limit=100):
         unresolved_attended = unresolved_attended.filter(attendance_visit__site_id=request.query_params.get("site"))
     if request.query_params.get("studio"):
         unresolved_attended = unresolved_attended.filter(attendance_visit__visit_studio_id=request.query_params.get("studio"))
+    unresolved_attended = unresolved_attended.filter(attendance_visit_id__in=attendance.values("pk"))
     unscheduled_attended = unresolved_attended.count()
 
     return {
@@ -4000,6 +4067,7 @@ def occupation_payload(request, start=None, end=None, slot_limit=100):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def occupation_view(request):
     return Response(occupation_payload(request))
 
@@ -4069,6 +4137,7 @@ def occupancy_hour_matrix_for_dates(request, target_dates):
         class_match_rows = (
             AttendanceClassMatch.objects.filter(
                 scheduled_class_id__in=scheduled_by_class,
+                attendance_visit_id__in=filtered_attendance(AttendanceVisit.objects.all(), request).values("pk"),
                 attendance_visit__is_active=True,
                 attendance_visit__no_show=False,
                 attendance_visit__late_cancel=False,
@@ -4224,6 +4293,7 @@ def weekly_report_staff_rows(request, start, end):
         match_rows = (
             AttendanceClassMatch.objects.filter(
                 scheduled_class_id__in=class_ids,
+                attendance_visit_id__in=filtered_attendance(AttendanceVisit.objects.all(), request).values("pk"),
                 attendance_visit__is_active=True,
                 attendance_visit__no_show=False,
                 attendance_visit__late_cancel=False,
@@ -4312,12 +4382,14 @@ def weekly_report_payload(request, start=None, end=None):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def weekly_report_view(request):
     return Response(weekly_report_payload(request))
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def dashboard_monthly_view(request):
     start, end = date_bounds(request)
     previous_start, previous_end = previous_month_range(start)
@@ -4341,6 +4413,7 @@ def dashboard_monthly_view(request):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def dashboard_monthly_trends_view(request):
     start, _ = date_bounds(request)
     rows = []
@@ -4382,6 +4455,7 @@ def dashboard_monthly_trends_view(request):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def dashboard_monthly_retention_tables_view(request):
     start, end, _, statuses = membership_status_queryset(request)
     limit_value = request.query_params.get("limit")
@@ -4395,7 +4469,7 @@ def dashboard_monthly_retention_tables_view(request):
     tables = {}
     for key, status_value in status_filters.items():
         queryset = statuses.filter(status=status_value).order_by("month", "client__name")
-        rows = serialize_membership_status_rows(queryset)
+        rows = serialize_membership_status_rows(queryset, request=request)
         if key == "not_renewed":
             rows = sort_not_renewed_rows(rows)
         tables[key] = {
@@ -4431,6 +4505,7 @@ def dashboard_monthly_retention_tables_view(request):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def dashboard_weekly_view(request):
     start, end = date_bounds(request)
     previous_start, previous_end = previous_week_range(start, end)
@@ -4455,6 +4530,7 @@ def dashboard_weekly_view(request):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def dashboard_weekly_trends_view(request):
     start, end = date_bounds(request)
     weeks = week_trend_ranges(start, end)
@@ -4471,12 +4547,14 @@ def dashboard_weekly_trends_view(request):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def dashboard_weekly_occupancy_hour_matrix_view(request):
     return Response(occupancy_hour_matrix_payload(request))
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@analytics_guard
 def dashboard_occupancy_view(request):
     """Occupancy-only cross-period data, without unrelated revenue/conversion queries."""
     from rest_framework.exceptions import ValidationError
