@@ -70,8 +70,7 @@ def client_followups(request,rows):
         availability='not_permitted' if not can_read else 'visible' if case else 'restricted' if client_id in active_ids else 'none'
         result[client_id]={'availability':availability,'restriction_active':client_id in restricted,
             'case':_case_dto(case,plans,context_studios,client_id in restricted) if case else None,
-            # Phase 4.1 is intentionally read-only. Creation will be enabled in 4.2.
-            'creation_allowed':can_create and availability=='none' and client_id not in restricted,'creation_enabled':False}
+            'creation_allowed':can_create and availability=='none' and client_id not in restricted,'creation_enabled':True}
     return result
 
 

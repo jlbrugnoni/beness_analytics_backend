@@ -59,7 +59,7 @@ def _fingerprint(function, kwargs):
         if isinstance(value, (datetime, date, time)):
             return value.isoformat()
         return value
-    payload = {key: encode(value) for key, value in bound.arguments.items()}
+    payload = {key: encode(value) for key, value in bound.arguments.items() if key!='preview_token' or value is not None}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -146,7 +146,7 @@ def operation(function):
             code = getattr(error.__cause__, 'pgcode', None)
             sqlite_code = getattr(error.__cause__, 'sqlite_errorname', '')
             if code in ('40001', '40P01', '55P03') or sqlite_code.startswith(('SQLITE_BUSY', 'SQLITE_LOCKED')):
-                raise Conflict('Storage is busy. Retry the same request identifier; refresh if the work has changed.')
+                raise Conflict('Storage is busy. Retry the same request identifier; refresh if the work has changed.',code='storage_busy')
             raise
     return guarded
 
@@ -291,7 +291,7 @@ def _creation_recipient(actor, studio, assigned_to_id):
 
 
 @operation
-def create_case(*, actor, client_id, studio_id, opening_month, contact_date, contact_time=None, assigned_to_id=None, note=''):
+def create_case(*, actor, client_id, studio_id, opening_month, contact_date, contact_time=None, assigned_to_id=None, note='', preview_token=None):
     require(actor, 'can_create_followup_cases')
     studio = studio_for(actor, studio_id)
     month = _day(opening_month, 'opening_month')
@@ -305,11 +305,15 @@ def create_case(*, actor, client_id, studio_id, opening_month, contact_date, con
     if ClientContactRestriction.objects.filter(client=client, site_id=client.site_id, removed_at__isnull=True).exists():
         raise ValidationError('New follow-up cases are blocked by a do-not-contact restriction.')
     if FollowUpCase.objects.filter(client=client, site_id=client.site_id).exclude(status='closed').exists():
-        raise Conflict('An active follow-up already exists for this client and site.')
+        raise Conflict('An active follow-up already exists for this client and site.',code='active_case_exists')
     rows = build_monthly_clients(scope, client_id=client.pk, month=month)['results']
     if not rows:
         raise NotFound('Client situation not found.')
-    row = rows[0]; membership = row['membership']; trial = row['trial']
+    row = rows[0]
+    if preview_token is not None:
+        from .creation import validate_preview
+        validate_preview(preview_token,actor,client.pk,studio.pk,month,row)
+    membership = row['membership']; trial = row['trial']
     reason = row['category']
     if reason == 'not_renewed':
         reason = 'not_renewed_' + (membership['not_renewed_activity']['status'] or 'unknown')

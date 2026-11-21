@@ -15,6 +15,8 @@ def client_monthly_overview_view(request):
     followups=client_followups(request,data['results'])
     for row in data['results']:
         row['follow_up']=followups[row['client_id']]
+        if data['period']['is_future_month']:
+            row['follow_up']['creation_allowed']=False
     response=Response(data)
     response['Cache-Control']='private, no-store'
     return response

@@ -36,7 +36,7 @@ class FollowupReadTests(WorkflowFixtures,TestCase):
         info=response.data['results'][0]['follow_up'];self.assertEqual(info['availability'],'visible')
         self.assertEqual(info['case']['id'],case.pk);self.assertEqual(info['case']['assigned_to']['id'],self.owner.pk)
         self.assertEqual(info['case']['next_contact'],{'date':'2026-11-22','time':None})
-        self.assertFalse(info['creation_allowed']);self.assertFalse(info['creation_enabled'])
+        self.assertFalse(info['creation_allowed']);self.assertTrue(info['creation_enabled'])
         text=str(info);self.assertNotIn('DO NOT EXPOSE',text);self.assertNotIn('PRIVATE OPENING NOTE',text)
         self.assertNotIn('opening_snapshot',text);self.assertNotIn('amount',text);self.assertNotIn('purchase_id',text)
 

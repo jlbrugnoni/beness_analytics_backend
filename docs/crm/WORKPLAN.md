@@ -163,6 +163,8 @@ Acceptance: model/service/permission tests; no auto-generated production cases.
     Implemented locally and accepted by the owner on 2026-11-21:
     [scoped case summaries, read-only dialog and QA review](DASHBOARD_CASE_SUMMARIES_PHASE_4_1.md).
 4.2 Creation dialog with reference snapshot, newer evidence, studio/assignee/date/note.
+    Implemented locally and accepted by the owner on 2026-11-21 after successful case creation:
+    [creation API, retry handling and QA review](CASE_CREATION_PHASE_4_2.md).
 4.3 Self-claim and manager reassignment; surface disabled/ineligible employee work.
 Acceptance: each category, historic-month warnings and assignment boundaries.
 
