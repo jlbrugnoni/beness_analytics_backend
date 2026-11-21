@@ -189,6 +189,8 @@ Acceptance: frontdesk workflow walkthroughs including no answer and unscheduled 
 ## Phase 6 — current situation and evidence-supported closure
 
 6.1 Opening vs latest classification, attendance, membership validity and purchases.
+    Implemented locally and accepted by the owner after successful manual testing:
+    [immutable opening/current comparison, scope and review](SITUATION_COMPARISON_PHASE_6_1.md).
 6.2 Suggested manual closure with evidence; distinguish individual payment from renewal.
 6.3 Reported Mindbody purchases pause contact until reviewed against imported evidence.
 6.4 Post-commit import/correction/rollback refresh, retryability and data freshness.
