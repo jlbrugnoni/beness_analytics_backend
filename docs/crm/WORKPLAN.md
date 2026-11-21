@@ -176,6 +176,8 @@ Acceptance: each category, historic-month warnings and assignment boundaries.
     Implemented locally and accepted by the owner on 2026-11-21:
     [scoped board API, queue rules and review report](BOARD_DATA_PHASE_5_1.md).
 5.2 My/Unassigned/authorized All views; desktop cards and mobile column tabs.
+    Implemented locally and accepted by the owner on 2026-11-21 after successful manual testing:
+    [board interface, request behavior and owner review](BOARD_UI_PHASE_5_2.md).
 5.3 Situation/contact/history dialog, actual-contact recording and contact shortcuts.
 5.4 Require a deliberate next step: next activity, awaiting confirmation or closure.
 Acceptance: frontdesk workflow walkthroughs including no answer and unscheduled calls.
