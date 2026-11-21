@@ -130,7 +130,10 @@ Acceptance: capability/scope/money tests and existing dashboard regression compa
 ## Phase 2 — read-only Clients dashboard
 
 2.1 Monthly dataset: one client row with applicable indicators, filters/counts,
-    pagination/search/sorting and agreed category definitions.
+    pagination/search/sorting and agreed category definitions. Implemented locally
+    and accepted by the owner on 2026-11-21:
+    [dataset contract and owner review](MONTHLY_CLIENT_DATASET_PHASE_2_1.md).
+    Backend only; read-only monthly overview API, no new screen until2.2.
 2.2 Dashboard with assigned-studio selection, month navigation, Members/Non-members/
     Trials tabs and category/activity filters; no case actions yet.
 2.3 Scoped profiles and histories; hide monetary amounts without can_view_money.

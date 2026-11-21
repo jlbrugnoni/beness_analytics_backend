@@ -1,9 +1,11 @@
 from django.urls import path
 
 from . import views
+from .client_overview_views import client_monthly_overview_view
 
 
 urlpatterns = [
+    path("clients/monthly-overview/", client_monthly_overview_view, name="analytics-client-monthly-overview"),
     path("dashboard/occupancy/", views.dashboard_occupancy_view, name="analytics-dashboard-occupancy"),
     path("summary/", views.summary_view, name="analytics-summary"),
     path("clients/", views.client_directory_view, name="analytics-client-directory"),
