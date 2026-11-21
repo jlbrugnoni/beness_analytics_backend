@@ -4,7 +4,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 import re
 
-from django.db.models import F, Max, Q
+from django.db.models import F, Max, Q, Window
+from django.db.models.functions import RowNumber
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -248,6 +249,7 @@ def build_monthly_clients(request, *, today=None):
             continue
         rows.append(row)
     counts = overview_counts(rows)
+    category_summary = overview_counts([row for row in rows if row_matches(row, {**filters, 'category': 'all'})])
     filtered = [row for row in rows if row_matches(row, filters)]
     filtered_counts = overview_counts(filtered)
     filtered.sort(key=lambda row: (row['client'].casefold(), row['site_id'], row['client_id']))
@@ -261,6 +263,18 @@ def build_monthly_clients(request, *, today=None):
     page, size = filters['page'], filters['page_size']
     pages = (count + size - 1) // size
     offset = (page - 1) * size
+    page_rows = filtered[offset:offset + size]
+    history = visits_qs.filter(client_id__in=[row['client_id'] for row in page_rows], no_show=False, late_cancel=False).annotate(
+        history_rank=Window(expression=RowNumber(), partition_by=[F('client_id')],
+                            order_by=[F('visit_date').desc(), F('visit_time_raw').desc(), F('id').desc()])
+    ).filter(history_rank__lte=10).order_by('client_id', '-visit_date', '-visit_time_raw', '-id').values(
+        'id', 'client_id', 'visit_date', 'visit_time_raw', 'pricing_option__name', 'visit_studio_id', 'visit_studio__name')
+    history_by_client = _group(history)
+    for row in page_rows:
+        row['latest_imported_facts']['recent_attendance'] = [
+            {'id': visit['id'], 'date': iso(visit['visit_date']), 'time': visit['visit_time_raw'],
+             'service': visit['pricing_option__name'], 'studio_id': visit['visit_studio_id'], 'studio': visit['visit_studio__name']}
+            for visit in history_by_client[row['client_id']]]
     return {'schema_version': 1,
             'period': {'month': month.strftime('%Y-%m'), 'from': iso(month), 'to': iso(stop),
                        'previous_month': previous.strftime('%Y-%m'), 'as_of_date': iso(today),
@@ -270,9 +284,10 @@ def build_monthly_clients(request, *, today=None):
             'total_clients': len(rows), 'count': count, 'page': page, 'page_size': size, 'pages': pages,
             'next_page': page + 1 if page < pages else None, 'previous_page': page - 1 if page > 1 else None,
             'ordering': filters['ordering'], 'counts': counts, 'filtered_counts': filtered_counts,
+            'category_summary': {'total': category_summary['unique_clients'], 'categories': category_summary['primary_categories']},
             'counts_scope': 'authorized_locations_and_search_before_category_filters',
             'category_counts_are_a_partition': True, 'segment_and_indicator_counts_can_overlap': True,
-            'results': filtered[offset:offset + size],
+            'results': page_rows,
             'filters': {key: value for key, value in filters.items() if key not in ('month', 'page', 'page_size', 'ordering')},
             'options': {'sites': list(nav_sites.values('id', 'name')),
                         'studios': [{'id': st['id'], 'name': st['name'], 'site_id': st['site_id'], 'site': st['site__name']} for st in studio_options],
@@ -343,6 +358,13 @@ def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attend
     activity = _not_renewed_activity(status, snapshot_source, visits, stop, see_money)
     if status == 'not_renewed' and activity['status'] == 'unknown':
         warnings.append('not_renewed_expiry_evidence_unavailable')
+    # Membership lifecycle takes precedence over supplemental pack activity.
+    # Preserve purchase/attendance facts, but never create a competing pack status.
+    tracked_month_purchases = [p for p in month_purchases if p['pricing_option__track_retention'] and not conflicting_flags(p) and positive_purchase(p)]
+    membership_cohort = bool(status or days or previous_days or tracked_month_purchases)
+    if membership_cohort:
+        continuity = None
+        new_non_member = False
     trial = _trial_facts(month_visits, purchases, stop, today, see_money)
     if status in MEMBER_CATEGORIES:
         primary = MEMBER_CATEGORIES[status]
@@ -353,8 +375,7 @@ def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attend
     else:
         primary = 'other'
     segments = []
-    tracked_month_purchases = [p for p in month_purchases if p['pricing_option__track_retention'] and not conflicting_flags(p) and positive_purchase(p)]
-    if status or days or previous_days or tracked_month_purchases:
+    if membership_cohort:
         segments.append('members')
     if continuity:
         segments.append('non_members')
@@ -425,6 +446,7 @@ def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attend
             'latest_imported_facts': {'last_attended_date': iso(last_attendance),
                                       'last_service_record_date': iso(latest_recorded['sale_date']) if latest_recorded else None,
                                       'last_qualifying_non_trial_purchase': purchase_fact(latest, see_money),
+                                      'recent_purchases': [purchase_fact(p, see_money) for p in reversed(purchases[-6:])],
                                       'scope_only': True},
             'is_provisional': month >= month_start(today) or absence_based or bool(warnings)
                               or bool(trial['attended_count'] and (not trial['conversion_window_elapsed'] or not trial['converted_within_30_days'])),

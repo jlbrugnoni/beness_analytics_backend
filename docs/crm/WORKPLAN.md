@@ -136,6 +136,8 @@ Acceptance: capability/scope/money tests and existing dashboard regression compa
     Backend only; read-only monthly overview API, no new screen until2.2.
 2.2 Dashboard with assigned-studio selection, month navigation, Members/Non-members/
     Trials tabs and category/activity filters; no case actions yet.
+    Implemented locally and accepted by the owner on 2026-11-21:
+    [UI delivery and review steps](MONTHLY_CLIENT_UI_PHASE_2_2.md).
 2.3 Scoped profiles and histories; hide monetary amounts without can_view_money.
 Acceptance: compare representative real months; test single/multiple-studio users.
 

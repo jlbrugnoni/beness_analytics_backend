@@ -134,15 +134,32 @@ class MonthlyClientOverviewTests(TestCase):
         self.assertEqual(row['category'],'new_member')
         self.assertFalse(row['non_member']['new_non_member_purchase_in_month'])
 
-    def test_first_pack_then_membership_keeps_first_sale_indicator_but_member_primary(self):
+    def test_membership_excludes_supplemental_pack_retention_and_abandonment(self):
+        for current_pack in (False, True):
+            client=self.make_client()
+            self.purchase(client,date(2026,9,1),option=self.member,expiration_date=date(2026,10,31))
+            self.purchase(client,date(2026,9,12))
+            if current_pack:
+                self.purchase(client,date(2026,10,12))
+            row=self.rows()[client.pk]
+            self.assertEqual(row['category'],'retained_member')
+            self.assertIsNone(row['non_member']['status'])
+            self.assertEqual(row['segments'],['members'])
+            self.assertEqual(row['non_member']['previous_purchase_count'],1)
+        self.assertEqual(self.get(segment='non_members').data['count'],0)
+        self.assertEqual(self.get(non_member_status='abandoned_non_member').data['count'],0)
+
+    def test_first_pack_then_membership_has_no_competing_pack_status(self):
         client=self.make_client()
         self.purchase(client,date(2026,10,1))
         self.purchase(client,date(2026,10,2),option=self.member,expiration_date=date(2026,10,31))
         self.visit(client,date(2026,10,2),option=self.trial)
         row=self.rows()[client.pk]
         self.assertEqual(row['category'],'new_member')
-        self.assertTrue(row['non_member']['new_non_member_purchase_in_month'])
-        self.assertEqual(set(row['segments']),{'members','non_members','trials'})
+        self.assertFalse(row['non_member']['new_non_member_purchase_in_month'])
+        self.assertIsNone(row['non_member']['status'])
+        self.assertEqual(set(row['segments']),{'members','trials'})
+        self.assertEqual(self.get(segment='non_members').data['count'],0)
 
     def test_coverage_fourteen_vs_fifteen_overlap_and_missing_expiry(self):
         partial=self.make_client('Fourteen days')
@@ -181,7 +198,8 @@ class MonthlyClientOverviewTests(TestCase):
         self.assertEqual(activity['status'],'attending_paid')
         self.assertEqual(activity['from'],'2026-09-16')
         self.assertEqual((activity['paid_visits'],activity['unpaid_visits']),(1,1))
-        self.assertEqual(row['non_member']['status'],'retained_non_member')
+        self.assertIsNone(row['non_member']['status'])
+        self.assertNotIn('non_members',row['segments'])
         self.assertEqual(len(self.rows()),1)
 
     def test_missing_expiry_is_unknown_not_inactive(self):
@@ -347,6 +365,38 @@ class MonthlyClientOverviewTests(TestCase):
         self.assertIsNone(row['membership_status'])
         self.assertIn('inconsistent_membership_snapshot_source',row['evidence_warnings'])
 
+    def test_recent_attendance_is_ten_actual_visits_across_history_in_scope(self):
+        client=self.make_client()
+        visits=[self.visit(client,date(2026,8,day)) for day in range(1,13)]
+        self.visit(client,date(2026,11,10),studio=self.b)
+        self.visit(client,date(2026,11,11),no_show=True)
+        self.visit(client,date(2026,11,12),late_cancel=True)
+        inactive=self.visit(client,date(2026,11,13))
+        inactive.is_active=False
+        inactive.save()
+        history=self.rows()[client.pk]['latest_imported_facts']['recent_attendance']
+        self.assertEqual([v['id'] for v in history],[v.pk for v in reversed(visits[-10:])])
+        self.assertEqual(history[0]['time'],'08:00')
+        self.assertEqual(history[0]['service'],self.pack.name)
+        self.assertEqual(history[0]['studio_id'],self.a.pk)
+        other=self.make_client()
+        self.visit(other,date(2026,11,14),option=None)
+        self.assertIsNone(self.rows()[other.pk]['latest_imported_facts']['recent_attendance'][0]['service'])
+
+    def test_recent_purchase_history_is_latest_six_scoped_and_money_masked(self):
+        client=self.make_client()
+        visible=[]
+        for day in range(1,9):
+            visible.append(self.purchase(client,date(2026,11,day)))
+        self.purchase(client,date(2026,11,20),studio=self.b)
+        history=self.rows()[client.pk]['latest_imported_facts']['recent_purchases']
+        self.assertEqual([p['id'] for p in history],[p.pk for p in reversed(visible[-6:])])
+        self.assertTrue(all(p['amount'] is None for p in history))
+        self.profile.can_view_money=True
+        self.profile.save()
+        history=self.rows()[client.pk]['latest_imported_facts']['recent_purchases']
+        self.assertEqual([p['amount'] for p in history],[100.0]*6)
+
     def test_money_masking_and_ordering_permission(self):
         client=self.make_client()
         self.purchase(client,date(2026,10,1),total_amount=100)
@@ -372,11 +422,29 @@ class MonthlyClientOverviewTests(TestCase):
         response=self.get()
         counts=response.data['counts']
         self.assertEqual(sum(counts['primary_categories'].values()),response.data['total_clients'])
-        self.assertEqual(sum(counts['segments'].values()),3)
+        self.assertEqual(sum(counts['segments'].values()),2)
         self.assertEqual(self.get(segment='trials',category='new_member').data['count'],1)
         self.assertEqual(self.get(segment='non_members',category='retained_member').data['count'],0)
         self.assertEqual(self.get(category='retained_member').data['counts'],counts)
         self.assertEqual(self.get(category='retained_member').data['filtered_counts']['unique_clients'],0)
+
+    def test_category_summary_follows_segment_search_and_activity_not_category_or_page(self):
+        member=self.make_client('Member summary')
+        self.purchase(member,date(2026,10,1),option=self.member,expiration_date=date(2026,10,31))
+        pack=self.make_client('Pack summary')
+        self.purchase(pack,date(2026,10,1))
+        all_summary=self.get().data['category_summary']
+        self.assertEqual(all_summary['total'],2)
+        self.assertEqual(sum(all_summary['categories'].values()),2)
+        narrowed=self.get(category='new_member',page=2,page_size=1)
+        self.assertEqual(narrowed.data['category_summary'],all_summary)
+        members=self.get(segment='members').data['category_summary']
+        self.assertEqual(members['total'],1)
+        self.assertEqual(members['categories']['new_non_member'],0)
+        searched=self.get(search='Pack').data['category_summary']
+        self.assertEqual(searched['categories']['new_non_member'],1)
+        self.assertEqual(searched['categories']['new_member'],0)
+        self.assertEqual(self.get(activity='inactive').data['category_summary']['total'],0)
 
     def test_strict_parameters_and_stable_pagination(self):
         for name in ['Beta','Alpha','Gamma']:
