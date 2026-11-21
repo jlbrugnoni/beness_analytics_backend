@@ -47,3 +47,45 @@ class CaseAssignmentSerializer(serializers.Serializer):
 
     def service_payload(self):
         return {key:value for key,value in self.validated_data.items() if key not in ('request_id','action')}
+
+
+class ActualContactTime(serializers.DateTimeField):
+    def to_internal_value(self,value):
+        import re
+        if not isinstance(value,str) or not re.search(r'(Z|[+-]\d{2}:\d{2})$',value):
+            raise serializers.ValidationError('Include the actual contact timezone offset.')
+        result=super().to_internal_value(value)
+        if not 1900<=result.year<=2100:raise serializers.ValidationError('Select a valid actual contact date.')
+        return result
+
+
+class ContactRecordSerializer(serializers.Serializer):
+    request_id=serializers.UUIDField()
+    expected_revision=serializers.IntegerField(min_value=1,max_value=2**63-1)
+    channel=serializers.ChoiceField(choices=['call','whatsapp','sms','email','in_person','other'])
+    direction=serializers.ChoiceField(choices=['inbound','outbound'])
+    outcome=serializers.ChoiceField(choices=['contacted','no_answer','interested','not_interested','already_bought','wrong_contact','do_not_contact','other'])
+    next_step=serializers.ChoiceField(choices=['schedule','preserve','await_confirmation','restrict'])
+    activity_id=serializers.IntegerField(required=False,allow_null=True,min_value=1,max_value=2**63-1,default=None)
+    occurred_at=ActualContactTime()
+    notes=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+    contact_date=serializers.DateField(required=False,allow_null=True,default=None)
+    contact_time=serializers.TimeField(required=False,allow_null=True,default=None)
+    review_date=serializers.DateField(required=False,allow_null=True,default=None)
+    purchase_note=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+    change_note=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+
+    def to_internal_value(self,data):
+        if not isinstance(data,Mapping):raise serializers.ValidationError('Provide an interaction object.')
+        unknown=set(data)-set(self.fields)
+        if unknown:raise serializers.ValidationError({key:'This field is not accepted.' for key in sorted(unknown)})
+        return super().to_internal_value(data)
+
+    def validate(self,data):
+        if data['outcome'] in ['other','do_not_contact'] and not data['notes'].strip():raise serializers.ValidationError({'notes':'Explain this outcome.'})
+        if data['next_step']=='schedule' and data['contact_date'] is None:raise serializers.ValidationError({'contact_date':'Schedule the next contact.'})
+        if data['next_step']=='await_confirmation' and (data['review_date'] is None or not data['purchase_note'].strip()):raise serializers.ValidationError('Provide a review date and purchase report.')
+        return data
+
+    def service_payload(self):
+        return {key:value for key,value in self.validated_data.items() if key!='request_id'}

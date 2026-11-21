@@ -142,3 +142,58 @@ def board_view(request):
     response=Response(board_data(request))
     response['Cache-Control']='private, no-store'
     return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def contact_context_view(request,case_id):
+    from .contacts import contact_context
+    validate_requested_scope(request)
+    response=Response(contact_context(request,case_id));response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def contact_history_view(request,case_id):
+    from .contacts import contact_history
+    validate_requested_scope(request)
+    response=Response(contact_history(request,case_id));response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def record_contact_view(request,case_id):
+    from .contacts import contact_receipt,contact_ack,selected_case
+    from .serializers import ContactRecordSerializer
+    from .services import record_contact,Conflict
+    from rest_framework.exceptions import NotFound
+    require(request.user,'can_contact_clients');validate_requested_scope(request)
+    serializer=ContactRecordSerializer(data=request.data);serializer.is_valid(raise_exception=True)
+    key=serializer.validated_data['request_id'];payload=serializer.service_payload()
+    try:
+        receipt=contact_receipt(request,case_id,key,payload);replayed=receipt is not None
+        if receipt is None:
+            selected_case(request,case_id)
+            try:
+                saved=record_contact(request_id=key,actor=request.user,case_id=case_id,**payload);replayed=getattr(saved,'_crm_replayed',False)
+            except NotFound:
+                if contact_receipt(request,case_id,key,payload) is None:raise
+                replayed=True
+            receipt=contact_receipt(request,case_id,key,payload)
+        result=contact_ack(request,receipt);result['replayed']=replayed;response=Response(result)
+    except Conflict as error:response=Response({'code':error.get_codes(),'detail':str(error.detail)},status=409)
+    response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def contact_request_view(request,case_id,request_id):
+    from .contacts import contact_receipt,contact_ack
+    validate_requested_scope(request);receipt=contact_receipt(request,case_id,request_id)
+    result=contact_ack(request,receipt) if receipt else {'state':'unconfirmed'}
+    if receipt:result['replayed']=True
+    response=Response(result,status=200 if receipt else 202);response['Cache-Control']='private, no-store'
+    return response
