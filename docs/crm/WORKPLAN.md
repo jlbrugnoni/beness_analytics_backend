@@ -146,6 +146,8 @@ Acceptance: compare representative real months; test single/multiple-studio user
 ## Phase 3 — CRM persistence and lifecycle services
 
 3.1 Models: FollowUpCase, FollowUpActivity, FollowUpAuditEntry, durable do-not-contact.
+    Implemented locally and accepted by the owner on 2026-11-21:
+    [models, integrity boundaries and verification](CRM_MODELS_PHASE_3_1.md).
 3.2 Guarded create/claim/assign/schedule/complete/report-purchase/close/reopen actions.
 3.3 Constraints, revision checks, duplicate submissions, atomic next activity creation,
     history preservation and concurrency tests. SQLite cannot prove PostgreSQL locking.

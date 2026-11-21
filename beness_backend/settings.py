@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     "djoser",
     "core_data",
     "analytics",
+    "crm",
     "finance",
 ]
 
