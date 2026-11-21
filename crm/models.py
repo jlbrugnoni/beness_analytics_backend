@@ -237,6 +237,7 @@ class FollowUpActivity(ValidatedModel):
 
 
 class ClientContactRestriction(ValidatedModel):
+    revision = models.PositiveIntegerField(default=1)
     client = models.ForeignKey('core_data.Client', on_delete=models.PROTECT, related_name='contact_restrictions')
     site = models.ForeignKey('core_data.Site', on_delete=models.PROTECT, related_name='contact_restrictions')
     # Originating studio scopes the private explanation; the restriction itself is site-wide.
@@ -252,6 +253,7 @@ class ClientContactRestriction(ValidatedModel):
         constraints = [
             models.UniqueConstraint(fields=['client', 'site'], condition=Q(removed_at__isnull=True), name='crm_one_active_contact_block'),
             models.CheckConstraint(check=~Q(reason=''), name='crm_contact_block_reason'),
+            models.CheckConstraint(check=Q(revision__gte=1), name='crm_contact_block_revision'),
             models.CheckConstraint(check=Q(removed_at__isnull=True, removed_by__isnull=True, removal_note='') | (Q(removed_at__isnull=False, removed_by__isnull=False) & ~Q(removal_note='')), name='crm_contact_block_removal'),
         ]
 
@@ -345,3 +347,56 @@ class FollowUpAuditEntry(ValidatedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError('Audit entries are append-only.')
+
+
+class WorkflowReceipt(ValidatedModel):
+    """Actor-scoped successful-action receipts; no request notes or money are stored."""
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='crm_workflow_receipts')
+    request_id = models.UUIDField()
+    action = models.CharField(max_length=40)
+    fingerprint = models.CharField(max_length=64)
+    case = models.ForeignKey(FollowUpCase, on_delete=models.PROTECT, null=True, blank=True, related_name='workflow_receipts')
+    restriction = models.ForeignKey(ClientContactRestriction, on_delete=models.PROTECT, null=True, blank=True, related_name='workflow_receipts')
+    applied_revision = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    objects = AuditQuerySet.as_manager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['actor', 'request_id'], name='crm_receipt_actor_request'),
+            models.CheckConstraint(check=(Q(completed_at__isnull=True, case__isnull=True, restriction__isnull=True, applied_revision__isnull=True)
+                | (Q(completed_at__isnull=False, applied_revision__isnull=False, applied_revision__gte=1) & (Q(case__isnull=False, restriction__isnull=True) | Q(case__isnull=True, restriction__isnull=False)))), name='crm_receipt_result_consistent'),
+        ]
+
+    def clean(self):
+        if self.pk and type(self).objects.filter(pk=self.pk, completed_at__isnull=False).exists():
+            unchanged(self, [field.attname for field in self._meta.concrete_fields])
+
+
+class ContactRestrictionAssertion(ValidatedModel):
+    """Each explicit opt-out is retained, even when the site-wide flag already exists."""
+    restriction = models.ForeignKey(ClientContactRestriction, on_delete=models.PROTECT, related_name='assertions')
+    studio = models.ForeignKey('core_data.Studio', on_delete=models.PROTECT, related_name='contact_restriction_assertions')
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='contact_restriction_assertions')
+    asserted_at = models.DateTimeField(default=timezone.now, editable=False)
+    note = models.TextField()
+    objects = AuditQuerySet.as_manager()
+
+    class Meta:
+        constraints = [models.CheckConstraint(check=~Q(note=''), name='crm_assertion_note_required')]
+
+    def clean(self):
+        restriction = relation(self, 'restriction')
+        errors = {}
+        if restriction:
+            same_site(self, errors, 'studio', restriction.site_id)
+        if not (self.note or '').strip():
+            errors['note'] = 'Record the explicit request to stop outreach.'
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValidationError('Restriction assertions are append-only.')
+        return super().save(*args, **kwargs)

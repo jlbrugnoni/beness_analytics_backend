@@ -4,7 +4,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from core_data.access import authorized_studios, scoped_queryset_for_user, user_has_capability
 from core_data.models import CustomUser
-from .models import FollowUpActivity, FollowUpCase
+from .models import ContactRestrictionAssertion, FollowUpActivity, FollowUpCase
 
 
 def identifier(value, field):
@@ -57,3 +57,10 @@ def eligible_assignees(actor, studio_id):
     studio = studio_for(actor, studio_id)
     return [user for user in CustomUser.objects.filter(is_active=True).order_by('first_name', 'id')
             if contact_eligible(user, studio)]
+
+
+def visible_restriction_assertions(actor):
+    require(actor, 'can_view_client_interactions')
+    return scoped_queryset_for_user(ContactRestrictionAssertion.objects.filter(
+        studio__site_id=F('restriction__site_id'), restriction__client__site_id=F('restriction__site_id')),
+        actor, site_field='restriction__site_id', studio_field='studio_id')

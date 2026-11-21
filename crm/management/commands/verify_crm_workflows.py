@@ -10,7 +10,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from core_data.models import AttendanceVisit, Client, CustomUser, PricingOption, ServicePurchase, Site, Studio, UserAccessProfile
 from crm import services as work
 from crm.management.commands.verify_crm_models import Command as ModelWalkthrough
-from crm.models import ClientContactRestriction, FollowUpActivity, FollowUpAuditEntry, FollowUpCase
+from crm.models import ClientContactRestriction, FollowUpActivity, FollowUpAuditEntry, FollowUpCase, WorkflowReceipt, ContactRestrictionAssertion
 
 
 class Command(ModelWalkthrough):
@@ -19,7 +19,7 @@ class Command(ModelWalkthrough):
     def handle(self, *args, **options):
         self.assert_local_working_copy()
         tracked=(Site,Studio,Client,CustomUser,UserAccessProfile,PricingOption,AttendanceVisit,ServicePurchase,
-                 FollowUpCase,FollowUpActivity,FollowUpAuditEntry,ClientContactRestriction)
+                 FollowUpCase,FollowUpActivity,FollowUpAuditEntry,ClientContactRestriction,WorkflowReceipt,ContactRestrictionAssertion)
         before=[model.objects.count() for model in tracked]
         with transaction.atomic():
             tag=uuid4().hex[:12]
@@ -46,54 +46,55 @@ class Command(ModelWalkthrough):
             client=Client.objects.create(site=site,name='Synthetic workflow client',mindbody_id=f'crm-{tag}')
             AttendanceVisit.objects.create(site=site,visit_studio=studio,client=client,pricing_option=trial,
                 visit_date=month+timedelta(days=2),visit_time_raw='10:00',natural_key=f'crm-visit-{tag}',current_row_hash=tag)
-            case=work.create_case(actor=coordinator,client_id=client.pk,studio_id=studio.pk,opening_month=month,
+            case=work.create_case(request_id=uuid4(),actor=coordinator,client_id=client.pk,studio_id=studio.pk,opening_month=month,
                 contact_date=today+timedelta(days=1))
             if case.primary_reason!='trial' or case.assigned_to_id is not None:raise CommandError('Unexpected creation result.')
             self.stdout.write('1. PASS: case reason derived from scoped monthly facts; first contact created; creator stays unassigned.')
             try:
-                work.assign_case(actor=coordinator,case_id=case.pk,assigned_to_id=coordinator.pk)
+                work.assign_case(request_id=uuid4(),actor=coordinator,case_id=case.pk,expected_revision=case.revision,assigned_to_id=coordinator.pk)
             except ValidationError:
                 self.stdout.write('2. PASS: coordinator without contact permission cannot be assigned.')
             else:raise CommandError('Ineligible assignment accepted.')
-            case=work.claim_case(actor=owner,case_id=case.pk)
+            case=work.claim_case(request_id=uuid4(),actor=owner,case_id=case.pk,expected_revision=case.revision)
             try:
-                work.create_case(actor=coordinator,client_id=client.pk,studio_id=studio.pk,opening_month=month,contact_date=today)
+                work.create_case(request_id=uuid4(),actor=coordinator,client_id=client.pk,studio_id=studio.pk,opening_month=month,contact_date=today)
             except work.Conflict:
                 self.stdout.write('3. PASS: eligible worker claims the case; duplicate active case blocked.')
             else:raise CommandError('Duplicate active case accepted.')
             planned=case.activities.get(status='planned')
-            case=work.record_contact(actor=owner,case_id=case.pk,activity_id=planned.pk,channel='call',direction='outbound',
+            case=work.record_contact(request_id=uuid4(),actor=owner,case_id=case.pk,expected_revision=case.revision,activity_id=planned.pk,channel='call',direction='outbound',
                 outcome='no_answer',next_step='schedule',contact_date=today+timedelta(days=2))
             planned.refresh_from_db()
             if planned.status!='completed' or case.activities.filter(status='planned').count()!=1:raise CommandError('Contact/next step failed.')
             self.stdout.write('4. PASS: No answer completes the attempt and saves a distinct next contact in one transaction.')
             next_plan=case.activities.get(status='planned')
-            work.record_contact(actor=cover,case_id=case.pk,channel='in_person',direction='inbound',outcome='contacted',next_step='preserve',notes='Synthetic walk-in')
+            work.record_contact(request_id=uuid4(),actor=cover,case_id=case.pk,expected_revision=case.revision,channel='in_person',direction='inbound',outcome='contacted',next_step='preserve',notes='Synthetic walk-in')
             next_plan.refresh_from_db();case.refresh_from_db()
             if next_plan.status!='planned' or case.assigned_to_id!=owner.pk:raise CommandError('Coverage changed work ownership.')
             try:
-                work.schedule_contact(actor=cover,case_id=case.pk,contact_date=today,change_note='No schedule permission')
+                work.schedule_contact(request_id=uuid4(),actor=cover,case_id=case.pk,expected_revision=case.revision,contact_date=today,change_note='No schedule permission')
             except PermissionDenied:
                 self.stdout.write('5. PASS: colleague records an incoming walk-in without changing ownership/plan; rescheduling denied.')
             else:raise CommandError('Coverage gained schedule permission.')
-            case=work.report_purchase(actor=owner,case_id=case.pk,review_date=today+timedelta(days=3),note='Synthetic report: bought in Mindbody')
+            case=work.report_purchase(request_id=uuid4(),actor=owner,case_id=case.pk,expected_revision=case.revision,review_date=today+timedelta(days=3),note='Synthetic report: bought in Mindbody')
             if case.status!='awaiting_confirmation' or case.activities.filter(status='planned').exists():raise CommandError('Reported purchase did not pause outreach.')
             self.stdout.write('6. PASS: reported purchase pauses outreach and creates internal review, not a completed contact.')
             purchase=ServicePurchase.objects.create(site=site,studio=studio,client=client,pricing_option=pack,sale_date=today,
                 quantity=1,total_amount=100,natural_key=f'crm-sale-{tag}',current_row_hash=tag)
-            case=work.close_case(actor=owner,case_id=case.pk,outcome='purchased_renewed',purchase_id=purchase.pk)
-            case=work.reopen_case(actor=coordinator,case_id=case.pk,contact_date=today+timedelta(days=4),note='Synthetic client requests a callback')
+            case=work.close_case(request_id=uuid4(),actor=owner,case_id=case.pk,expected_revision=case.revision,outcome='purchased_renewed',purchase_id=purchase.pk)
+            case=work.reopen_case(request_id=uuid4(),actor=coordinator,case_id=case.pk,expected_revision=case.revision,contact_date=today+timedelta(days=4),note='Synthetic client requests a callback')
             if case.activities.filter(status='completed').count()!=2:raise CommandError('History lost on closure/reopening.')
             self.stdout.write('7. PASS: qualifying imported purchase supports manual closure; authorized reopening preserves both contacts.')
-            case=work.record_contact(actor=owner,case_id=case.pk,channel='call',direction='inbound',outcome='do_not_contact',
+            case=work.record_contact(request_id=uuid4(),actor=owner,case_id=case.pk,expected_revision=case.revision,channel='call',direction='inbound',outcome='do_not_contact',
                 next_step='restrict',notes='Synthetic explicit request: no more outreach')
             try:
-                work.schedule_contact(actor=owner,case_id=case.pk,contact_date=today)
+                work.schedule_contact(request_id=uuid4(),actor=owner,case_id=case.pk,expected_revision=case.revision,contact_date=today)
             except ValidationError:
                 self.stdout.write('8. PASS: opt-out records the incoming interaction, cancels outreach and blocks new contact plans site-wide.')
             else:raise CommandError('Restricted contact planning accepted.')
-            case=work.close_case(actor=coordinator,case_id=case.pk,outcome='do_not_contact',note='Synthetic explicit opt-out')
-            work.remove_do_not_contact(actor=coordinator,client_id=client.pk,studio_id=studio.pk,note='Synthetic client withdraws request')
+            case=work.close_case(request_id=uuid4(),actor=coordinator,case_id=case.pk,expected_revision=case.revision,outcome='do_not_contact',note='Synthetic explicit opt-out')
+            restriction=ClientContactRestriction.objects.get(client=client,removed_at__isnull=True)
+            work.remove_do_not_contact(request_id=uuid4(),restriction_id=restriction.pk,expected_revision=restriction.revision,actor=coordinator,client_id=client.pk,studio_id=studio.pk,note='Synthetic client withdraws request')
             case.refresh_from_db()
             if case.status!='closed' or case.activities.filter(status='planned').exists():raise CommandError('Removal resumed outreach.')
             self.stdout.write('9. PASS: removing the restriction does not reopen the case or recreate cancelled outreach.')

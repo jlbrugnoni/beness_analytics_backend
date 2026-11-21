@@ -6,8 +6,30 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from core_data.models import AttendanceVisit, Client, CustomUser, PricingOption, ServicePurchase, Site, Studio, UserAccessProfile
 from .access import eligible_assignees, visible_activities, visible_cases
-from .models import ClientContactRestriction, FollowUpActivity, FollowUpAuditEntry, FollowUpCase
-from . import services as work
+from .models import ClientContactRestriction, FollowUpActivity, FollowUpAuditEntry, FollowUpCase, WorkflowReceipt
+from . import services as services
+from types import SimpleNamespace
+from uuid import uuid4
+
+
+def _observed_action(function):
+    def call(**kwargs):
+        kwargs.setdefault('request_id', uuid4())
+        if 'case_id' in kwargs and 'expected_revision' not in kwargs:
+            case=FollowUpCase.objects.filter(pk=kwargs['case_id']).first() if type(kwargs['case_id']) is int and 0 < kwargs['case_id'] < 2**63 else None
+            kwargs['expected_revision']=case.revision if case else 1
+        if function.__name__=='remove_do_not_contact':
+            restriction=ClientContactRestriction.objects.filter(client_id=kwargs['client_id'],removed_at__isnull=True).first()
+            kwargs.setdefault('restriction_id',restriction.pk if restriction else 1)
+            kwargs.setdefault('expected_revision',restriction.revision if restriction else 1)
+        return function(**kwargs)
+    return call
+
+
+# Older semantic scenarios use freshly observed test state; strict request-contract
+# and stale-screen tests exercise the real module directly in test_integrity.py.
+work=SimpleNamespace(**{name:_observed_action(value) if callable(value) and hasattr(value,'__wrapped__') else value
+    for name,value in vars(services).items() if not name.startswith('_')})
 
 
 READ=['can_view_client_profiles','can_view_followup_cases']
@@ -17,7 +39,7 @@ MANAGER=READ+['can_view_client_dashboard','can_create_followup_cases','can_view_
     'can_close_own_followup_cases','can_reopen_followup_cases','can_close_do_not_contact_cases','can_remove_do_not_contact']
 
 
-class WorkflowTests(TestCase):
+class WorkflowFixtures:
     def setUp(self):
         self.site=Site.objects.create(name='Workflow test',country_code='ES')
         self.other_site=Site.objects.create(name='Foreign site',country_code='DO')
@@ -69,8 +91,11 @@ class WorkflowTests(TestCase):
             'activity_id':case.activities.get(status='planned').pk,'next_step':'schedule','contact_date':'2026-11-25',**kwargs})
 
     def counts(self):
-        return [model.objects.count() for model in (FollowUpCase,FollowUpActivity,FollowUpAuditEntry,ClientContactRestriction)]
+        return [model.objects.count() for model in (FollowUpCase,FollowUpActivity,FollowUpAuditEntry,ClientContactRestriction,WorkflowReceipt)]
 
+
+
+class WorkflowTests(WorkflowFixtures,TestCase):
     def test_create_derives_reason_and_whitelisted_snapshot_and_first_plan(self):
         case=self.make_case()
         self.assertEqual(case.primary_reason,'trial')

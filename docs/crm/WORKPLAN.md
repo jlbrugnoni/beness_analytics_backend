@@ -153,6 +153,8 @@ Acceptance: compare representative real months; test single/multiple-studio user
     [guarded workflows and verification](CRM_WORKFLOWS_PHASE_3_2.md).
 3.3 Constraints, revision checks, duplicate submissions, atomic next activity creation,
     history preservation and concurrency tests. SQLite cannot prove PostgreSQL locking.
+    Implemented locally and accepted by the owner on 2026-11-21:
+    [request integrity, PostgreSQL races and owner verification](CRM_INTEGRITY_PHASE_3_3.md).
 Acceptance: model/service/permission tests; no auto-generated production cases.
 
 ## Phase 4 — deliberate case creation and assignment

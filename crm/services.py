@@ -1,16 +1,21 @@
 """Transactional, permission-checked follow-up actions. No public API or automatic cases.
 
 All writes lock the client before its case, serializing site-wide restrictions and
-case operations on databases with row locking. SQLite race/idempotency release
-verification remains Phase 3.3. Return values are internal models, not public DTOs.
+case operations on databases with row locking. Successful request receipts and
+mandatory revisions guard retries; transient database contention returns a conflict.
+Return values are internal models, not public DTOs.
 """
 from datetime import date, datetime, time
 from functools import wraps
+import hashlib
+import inspect
+import json
+from uuid import UUID
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from django.core.exceptions import ValidationError as ModelValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, OperationalError, transaction
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
@@ -18,7 +23,7 @@ from analytics.client_overview import build_monthly_clients
 from core_data.models import Client, CustomUser, ServicePurchase
 from core_data.request_scope import scoped_clients
 from .access import contact_eligible, has, identifier, require, studio_for, visible_cases
-from .models import ClientContactRestriction, FollowUpActivity, FollowUpAuditEntry, FollowUpCase
+from .models import ClientContactRestriction, FollowUpActivity, FollowUpAuditEntry, FollowUpCase, WorkflowReceipt, ContactRestrictionAssertion
 
 
 class Conflict(APIException):
@@ -27,22 +32,122 @@ class Conflict(APIException):
     default_code = 'followup_conflict'
 
 
+def _revision(value):
+    if type(value) is not int or value < 1:
+        raise ValidationError({'expected_revision': 'Send the positive revision shown when this work was opened.'})
+    return value
+
+
+def _request_id(value):
+    try:
+        return value if isinstance(value, UUID) else UUID(value)
+    except (ValueError, TypeError, AttributeError):
+        raise ValidationError({'request_id': 'Send a UUID identifying this single intended action.'})
+
+
+def _fingerprint(function, kwargs):
+    try:
+        bound = inspect.signature(function).bind(**kwargs)
+    except TypeError:
+        raise ValidationError('Provide the required named fields for this action.')
+    bound.apply_defaults()
+    def encode(value):
+        if value is _UNCHANGED:
+            return {'unchanged': True}
+        if isinstance(value, CustomUser):
+            return value.pk
+        if isinstance(value, (datetime, date, time)):
+            return value.isoformat()
+        return value
+    payload = {key: encode(value) for key, value in bound.arguments.items()}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _authorize_replay(actor, receipt, kwargs):
+    action = receipt.action
+    required = {
+        'create_case': 'can_create_followup_cases', 'claim_case': 'can_claim_followup_cases',
+        'assign_case': 'can_assign_followup_cases', 'transfer_case': 'can_transfer_followup_cases',
+        'record_contact': 'can_contact_clients', 'reopen_case': 'can_reopen_followup_cases',
+        'set_do_not_contact': 'can_contact_clients', 'remove_do_not_contact': 'can_remove_do_not_contact',
+    }
+    if action not in set(required) | {'schedule_contact','reschedule_review','resume_outreach','report_purchase','close_case'}:
+        raise PermissionDenied('No replay policy is defined for this action.')
+    if action in required:
+        require(actor, required[action])
+    if 'studio_id' in kwargs:
+        studio_for(actor, kwargs['studio_id'])
+    if receipt.case_id:
+        result = visible_cases(actor).filter(pk=receipt.case_id).first()
+        if not result:
+            raise NotFound('Follow-up case not found.')
+        if action in ('schedule_contact', 'reschedule_review', 'resume_outreach', 'report_purchase'):
+            _schedule_right(actor, result, kwargs.get('change_note', kwargs.get('note', '')))
+        if action == 'record_contact' and result.assigned_to_id != actor.pk:
+            require(actor, 'can_record_other_case_interactions')
+        if action == 'close_case':
+            require(actor, 'can_close_own_followup_cases' if result.assigned_to_id == actor.pk else 'can_close_other_followup_cases')
+            if result.closure_outcome == 'do_not_contact' or _blocked(result):
+                require(actor, 'can_close_do_not_contact_cases')
+    else:
+        studio = studio_for(actor, kwargs['studio_id'])
+        scope = SimpleNamespace(user=actor, query_params={'site': str(studio.site_id), 'studio': str(studio.pk)})
+        if not scoped_clients(scope).filter(pk=kwargs['client_id'], site_id=studio.site_id).exists():
+            raise NotFound('Client not found in this studio.')
+        result = ClientContactRestriction.objects.get(pk=receipt.restriction_id)
+    result._crm_replayed = True
+    result._crm_applied_revision = receipt.applied_revision
+    result._crm_request_id = str(receipt.request_id)
+    return result
+
+
 def operation(function):
     @wraps(function)
-    def guarded(*args, **kwargs):
+    def guarded(*args, request_id=None, **kwargs):
         actor = kwargs.get('actor')
+        if args:
+            raise ValidationError('Use named workflow arguments.')
         if not actor or not getattr(actor, 'is_authenticated', False):
             raise PermissionDenied('Sign in to manage follow-up work.')
+        key = _request_id(request_id)
+        if 'case_id' in inspect.signature(function).parameters or function.__name__ == 'remove_do_not_contact':
+            _revision(kwargs.get('expected_revision'))
         try:
             with transaction.atomic():
                 kwargs['actor'] = CustomUser.objects.get(pk=actor.pk, is_active=True)
-                return function(*args, **kwargs)
+                digest = _fingerprint(function, kwargs)
+                try:
+                    with transaction.atomic():
+                        receipt = WorkflowReceipt(actor=kwargs['actor'], request_id=key,
+                            action=function.__name__, fingerprint=digest, created_at=timezone.now())
+                        WorkflowReceipt.objects.bulk_create([receipt])
+                except IntegrityError:
+                    receipt = WorkflowReceipt.objects.select_for_update().get(actor=kwargs['actor'], request_id=key)
+                    if receipt.action != function.__name__ or receipt.fingerprint != digest or not receipt.completed_at:
+                        raise Conflict('This request identifier belongs to a different or unfinished action.')
+                    return _authorize_replay(kwargs['actor'], receipt, kwargs)
+                result = function(**kwargs)
+                receipt.case = result if isinstance(result, FollowUpCase) else None
+                receipt.restriction = result if isinstance(result, ClientContactRestriction) else None
+                receipt.applied_revision = result.revision
+                receipt.completed_at = timezone.now()
+                receipt.save()
+                result._crm_replayed = False
+                result._crm_applied_revision = result.revision
+                result._crm_request_id = str(key)
+                return result
         except CustomUser.DoesNotExist:
             raise PermissionDenied('An active user is required.')
         except ModelValidationError as error:
             raise ValidationError(getattr(error, 'message_dict', None) or error.messages)
         except IntegrityError:
             raise Conflict()
+        except OperationalError as error:
+            code = getattr(error.__cause__, 'pgcode', None)
+            sqlite_code = getattr(error.__cause__, 'sqlite_errorname', '')
+            if code in ('40001', '40P01', '55P03') or sqlite_code.startswith(('SQLITE_BUSY', 'SQLITE_LOCKED')):
+                raise Conflict('Storage is busy. Retry the same request identifier; refresh if the work has changed.')
+            raise
     return guarded
 
 
@@ -91,10 +196,10 @@ def _lock_case(actor, case_id, expected_revision=None):
     if not case:
         raise NotFound('Follow-up case not found.')
     Client.objects.select_for_update().get(pk=case.client_id, site_id=case.site_id)
-    case = visible_cases(actor).select_for_update().select_related('responsible_studio__site', 'client').filter(pk=case_id).first()
+    case = visible_cases(actor).select_for_update(of=('self',)).select_related('responsible_studio__site', 'client').filter(pk=case_id).first()
     if not case:
         raise NotFound('Follow-up case not found.')
-    if expected_revision is not None and (type(expected_revision) is not int or expected_revision != case.revision):
+    if _revision(expected_revision) != case.revision:
         raise Conflict()
     return case
 
@@ -125,13 +230,22 @@ def _pending(case):
 
 
 def _finish(case):
-    count = case.activities.filter(status='planned').count()
-    if (case.status == 'open' and count != 1) or (case.status != 'open' and count != 0):
+    plans = list(case.activities.filter(status='planned'))
+    if (case.status == 'open' and len(plans) != 1) or (case.status != 'open' and plans):
         raise ValidationError('The case must have a contact plan, an internal review, or a closed/restricted state.')
+    if plans and (plans[0].studio_id != case.responsible_studio_id or plans[0].assigned_to_id != case.assigned_to_id):
+        raise ValidationError('The contact plan must match the case studio and owner.')
     if case.status == 'open' and _blocked(case):
         raise ValidationError('Outreach is restricted for this client.')
+    previous = case.revision
     case.revision += 1
-    case.save()
+    case.updated_at = timezone.now()
+    case.full_clean()
+    fields = ('responsible_studio_id','assigned_to_id','status','review_date','purchase_report_note',
+        'purchase_reported_at','purchase_reported_by_id','closure_outcome','closure_note','closing_purchase_id',
+        'closed_at','closed_by_id','revision','updated_at')
+    if FollowUpCase.objects.filter(pk=case.pk,revision=previous).update(**{field:getattr(case,field) for field in fields}) != 1:
+        raise Conflict()
     return case
 
 
@@ -418,14 +532,24 @@ def reopen_case(*, actor, case_id, contact_date, contact_time=None, note, assign
 
 
 def _restrict(actor, client, studio, note):
-    if ClientContactRestriction.objects.filter(client=client, site=client.site, removed_at__isnull=True).exists():
-        raise Conflict('A do-not-contact restriction is already active.')
-    restriction = ClientContactRestriction.objects.create(client=client, site=client.site, studio=studio,
-        created_by=actor, created_at=timezone.now(), reason=_note(note))
+    explanation = _note(note)
+    restriction = ClientContactRestriction.objects.select_for_update().filter(client=client, site=client.site, removed_at__isnull=True).first()
+    if restriction:
+        previous = restriction.revision
+        restriction.revision += 1
+        if ClientContactRestriction.objects.filter(pk=restriction.pk,revision=previous,removed_at__isnull=True).update(revision=restriction.revision) != 1:
+            raise Conflict()
+    else:
+        restriction = ClientContactRestriction.objects.create(client=client, site=client.site, studio=studio,
+            created_by=actor, created_at=timezone.now(), reason=explanation)
+    ContactRestrictionAssertion.objects.create(restriction=restriction,studio=studio,actor=actor,
+        asserted_at=timezone.now(),note=explanation)
     case = FollowUpCase.objects.select_for_update().filter(client=client, site=client.site).exclude(status='closed').first()
     if case:
         _cancel(actor, case, 'Site-wide outreach restriction; manager review required.')
-        case.status='restricted_review'; case.review_date=local_date(case.responsible_studio)
+        if case.status != 'restricted_review':
+            case.review_date=local_date(case.responsible_studio)
+        case.status='restricted_review'
         _event(actor, case, 'restriction_set', restriction=restriction, studio=studio)
         _finish(case)
     else:
@@ -448,7 +572,7 @@ def set_do_not_contact(*, actor, client_id, studio_id, note):
 
 
 @operation
-def remove_do_not_contact(*, actor, client_id, studio_id, note):
+def remove_do_not_contact(*, actor, client_id, studio_id, restriction_id, expected_revision, note):
     require(actor, 'can_remove_do_not_contact')
     studio = studio_for(actor, studio_id)
     scope = SimpleNamespace(user=actor, query_params={'site': str(studio.site_id), 'studio': str(studio.pk)})
@@ -456,10 +580,17 @@ def remove_do_not_contact(*, actor, client_id, studio_id, note):
     if not client:
         raise NotFound('Client not found in this studio.')
     Client.objects.select_for_update().get(pk=client.pk)
-    restriction = ClientContactRestriction.objects.select_for_update().filter(client=client, site=client.site, removed_at__isnull=True).first()
+    restriction = ClientContactRestriction.objects.select_for_update().filter(pk=identifier(restriction_id, 'restriction_id'), client=client, site=client.site, removed_at__isnull=True).first()
     if not restriction:
         raise NotFound('Active restriction not found.')
-    restriction.removed_at=timezone.now(); restriction.removed_by=actor; restriction.removal_note=_note(note); restriction.save()
+    if _revision(expected_revision) != restriction.revision:
+        raise Conflict()
+    restriction.removed_at=timezone.now(); restriction.removed_by=actor; restriction.removal_note=_note(note)
+    restriction.revision += 1; restriction.full_clean()
+    fields = ('removed_at','removed_by_id','removal_note','revision')
+    if ClientContactRestriction.objects.filter(pk=restriction.pk,revision=expected_revision,removed_at__isnull=True).update(
+            **{field:getattr(restriction,field) for field in fields}) != 1:
+        raise Conflict()
     case = FollowUpCase.objects.select_for_update().filter(client=client, site=client.site).exclude(status='closed').first()
     if case:
         _event(actor, case, 'restriction_removed', restriction=restriction, studio=studio)
@@ -518,7 +649,7 @@ def record_contact(*, actor, case_id, channel, direction, outcome, next_step, ac
         _await(actor, case, review_date, purchase_note)
     elif next_step == 'close':
         _close(actor, case, closure_outcome, closure_note, purchase_id)
-    elif next_step == 'restrict':
+    elif next_step == 'restrict' or (next_step == 'preserve' and outcome == 'do_not_contact'):
         _restrict(actor, case.client, case.responsible_studio, notes)
         case.refresh_from_db()
         return case  # Restriction operation already advances the case revision.
