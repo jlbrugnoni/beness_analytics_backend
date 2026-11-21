@@ -139,6 +139,8 @@ Acceptance: capability/scope/money tests and existing dashboard regression compa
     Implemented locally and accepted by the owner on 2026-11-21:
     [UI delivery and review steps](MONTHLY_CLIENT_UI_PHASE_2_2.md).
 2.3 Scoped profiles and histories; hide monetary amounts without can_view_money.
+    Implemented locally and accepted by the owner on 2026-11-21:
+    [profile delivery and review steps](CLIENT_PROFILES_PHASE_2_3.md).
 Acceptance: compare representative real months; test single/multiple-studio users.
 
 ## Phase 3 — CRM persistence and lifecycle services

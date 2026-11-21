@@ -1317,8 +1317,6 @@ def client_profile_view(request, client_id):
         include_null_studio=True,
     )
     lifetime_rows = list(lifetime_metrics)
-    if not lifetime_rows:
-        return Response({"detail": "Client analytics not found."}, status=404)
 
     if start_month and end_month:
         selected_rows = [
@@ -1421,7 +1419,13 @@ def client_profile_view(request, client_id):
     }
     lifetime_summary["health_labels"] = client_health_labels(lifetime_health_row)
 
+    from .client_overview import build_monthly_clients
+    monthly_data = build_monthly_clients(request, client_id=client.id, month=selected_month)
+    monthly_detail = monthly_data['results'][0] if monthly_data['results'] else None
+
     return Response({
+        "monthly_detail": monthly_detail,
+        "metrics_available": bool(lifetime_rows),
         "client": {
             "id": client.id,
             "name": client.name,

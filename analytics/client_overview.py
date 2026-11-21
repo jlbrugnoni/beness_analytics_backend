@@ -199,16 +199,19 @@ def _group(records):
     return grouped
 
 
-def build_monthly_clients(request, *, today=None):
+def build_monthly_clients(request, *, today=None, client_id=None, month=None):
     """No rebuilds, writes or case creation. Classification uses authorized evidence only."""
     today = today or timezone.localdate()
     see_money = user_has_capability(request.user, 'can_view_money')
-    filters = parse_filters(request.query_params, today, see_money)
+    filters = parse_filters({'month': month.strftime('%Y-%m')} if month else request.query_params, today, see_money)
     month = filters['month']
     previous = shift_month(month, -1)
     stop = month_end(month)
     nav_sites = scoped_site_navigation_for_user(Site.objects.all(), request.user)
-    clients = list(scoped_clients(request).filter(site_id__in=nav_sites.values('pk')).order_by('pk').values(
+    client_scope = scoped_clients(request).filter(site_id__in=nav_sites.values('pk'))
+    if client_id is not None:
+        client_scope = client_scope.filter(pk=client_id)
+    clients = list(client_scope.order_by('pk').values(
         'id', 'name', 'site_id', 'site__name', 'site__country_code', 'mindbody_id', 'email', 'phone'))
     client_ids = [c['id'] for c in clients]
     studio_options = list(authorized_studios(request.user).order_by('site__name', 'name').values('id', 'name', 'site_id', 'site__name'))

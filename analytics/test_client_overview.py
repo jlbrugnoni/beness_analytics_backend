@@ -365,6 +365,25 @@ class MonthlyClientOverviewTests(TestCase):
         self.assertIsNone(row['membership_status'])
         self.assertIn('inconsistent_membership_snapshot_source',row['evidence_warnings'])
 
+    def test_profile_without_metrics_reuses_scoped_monthly_classification_with_profile_only_grant(self):
+        client=self.make_client()
+        self.purchase(client,date(2026,10,1),option=self.member,expiration_date=date(2026,10,31))
+        self.purchase(client,date(2026,10,2),studio=self.b)
+        expected=self.rows()[client.pk]
+        self.profile.can_view_client_dashboard=False
+        self.profile.can_view_client_profiles=True
+        self.profile.save()
+        response=self.api.get(reverse('analytics-client-profile',args=[client.pk]),{'month':'2026-10','period':'month','studio':self.a.pk})
+        self.assertEqual(response.status_code,200,response.data)
+        self.assertFalse(response.data['metrics_available'])
+        self.assertEqual(response.data['monthly_detail']['category'],expected['category'])
+        self.assertIsNone(response.data['monthly_detail']['membership']['source_purchase']['amount'])
+        self.assertEqual(len(response.data['monthly_detail']['latest_imported_facts']['recent_purchases']),1)
+        self.assertEqual(self.api.get(reverse('analytics-client-profile',args=[client.pk]),{'studio':self.b.pk}).status_code,404)
+        self.profile.can_view_client_profiles=False
+        self.profile.save()
+        self.assertEqual(self.api.get(reverse('analytics-client-profile',args=[client.pk])).status_code,403)
+
     def test_recent_attendance_is_ten_actual_visits_across_history_in_scope(self):
         client=self.make_client()
         visits=[self.visit(client,date(2026,8,day)) for day in range(1,13)]
