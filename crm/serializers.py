@@ -65,7 +65,7 @@ class ContactRecordSerializer(serializers.Serializer):
     channel=serializers.ChoiceField(choices=['call','whatsapp','sms','email','in_person','other'])
     direction=serializers.ChoiceField(choices=['inbound','outbound'])
     outcome=serializers.ChoiceField(choices=['contacted','no_answer','interested','not_interested','already_bought','wrong_contact','do_not_contact','other'])
-    next_step=serializers.ChoiceField(choices=['schedule','preserve','await_confirmation','restrict'])
+    next_step=serializers.ChoiceField(choices=['schedule','preserve','await_confirmation','restrict','close'])
     activity_id=serializers.IntegerField(required=False,allow_null=True,min_value=1,max_value=2**63-1,default=None)
     occurred_at=ActualContactTime()
     notes=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
@@ -74,6 +74,9 @@ class ContactRecordSerializer(serializers.Serializer):
     review_date=serializers.DateField(required=False,allow_null=True,default=None)
     purchase_note=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
     change_note=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+    closure_outcome=serializers.ChoiceField(choices=['purchased_renewed','followup_completed','not_interested','unable_to_contact','created_by_mistake','do_not_contact'],required=False,allow_null=True,default=None)
+    closure_note=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+    purchase_id=serializers.IntegerField(required=False,allow_null=True,min_value=1,max_value=2**63-1,default=None)
 
     def to_internal_value(self,data):
         if not isinstance(data,Mapping):raise serializers.ValidationError('Provide an interaction object.')
@@ -85,7 +88,32 @@ class ContactRecordSerializer(serializers.Serializer):
         if data['outcome'] in ['other','do_not_contact'] and not data['notes'].strip():raise serializers.ValidationError({'notes':'Explain this outcome.'})
         if data['next_step']=='schedule' and data['contact_date'] is None:raise serializers.ValidationError({'contact_date':'Schedule the next contact.'})
         if data['next_step']=='await_confirmation' and (data['review_date'] is None or not data['purchase_note'].strip()):raise serializers.ValidationError('Provide a review date and purchase report.')
+        if data['next_step']=='close':
+            if data['closure_outcome'] is None:raise serializers.ValidationError({'closure_outcome':'Choose a closure outcome.'})
+            if data['closure_outcome']=='purchased_renewed' and data['purchase_id'] is None:raise serializers.ValidationError({'purchase_id':'Select imported purchase evidence.'})
+            if data['closure_outcome']!='purchased_renewed' and not data['closure_note'].strip():raise serializers.ValidationError({'closure_note':'Explain the closure.'})
+        elif data['closure_outcome'] is not None or data['closure_note'] or data['purchase_id'] is not None:
+            raise serializers.ValidationError('Closure details require the close next step.')
         return data
 
     def service_payload(self):
         return {key:value for key,value in self.validated_data.items() if key!='request_id'}
+
+
+class CaseCloseSerializer(serializers.Serializer):
+    request_id=serializers.UUIDField()
+    expected_revision=serializers.IntegerField(min_value=1,max_value=2**63-1)
+    outcome=serializers.ChoiceField(choices=['purchased_renewed','followup_completed','not_interested','unable_to_contact','created_by_mistake','do_not_contact'])
+    note=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+    purchase_id=serializers.IntegerField(required=False,allow_null=True,min_value=1,max_value=2**63-1,default=None)
+
+    def to_internal_value(self,data):
+        if not isinstance(data,Mapping):raise serializers.ValidationError('Provide a closure object.')
+        unknown=set(data)-set(self.fields)
+        if unknown:raise serializers.ValidationError({key:'This field is not accepted.' for key in sorted(unknown)})
+        return super().to_internal_value(data)
+
+    def validate(self,data):
+        if data['outcome']=='purchased_renewed' and data['purchase_id'] is None:raise serializers.ValidationError({'purchase_id':'Select imported purchase evidence.'})
+        if data['outcome']!='purchased_renewed' and (not data['note'].strip() or data['purchase_id'] is not None):raise serializers.ValidationError('Explain the closure and omit purchase evidence for this outcome.')
+        return data

@@ -182,6 +182,8 @@ Acceptance: each category, historic-month warnings and assignment boundaries.
     Implemented locally and accepted by the owner on 2026-11-21 after successful manual testing:
     [contact workspace, save rules and review](CONTACT_WORKSPACE_PHASE_5_3.md).
 5.4 Require a deliberate next step: next activity, awaiting confirmation or closure.
+    Implemented locally and accepted by the owner on 2026-11-21 after successful manual testing:
+    [next-step selection, manual closure and owner review](NEXT_STEPS_PHASE_5_4.md).
 Acceptance: frontdesk workflow walkthroughs including no answer and unscheduled calls.
 
 ## Phase 6 — current situation and evidence-supported closure

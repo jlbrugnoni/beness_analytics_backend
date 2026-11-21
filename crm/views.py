@@ -175,7 +175,11 @@ def record_contact_view(request,case_id):
     try:
         receipt=contact_receipt(request,case_id,key,payload);replayed=receipt is not None
         if receipt is None:
-            selected_case(request,case_id)
+            case=selected_case(request,case_id)
+            if payload.get('next_step')=='close':
+                from .closure import validate_selected_evidence,require_closure_rights
+                require_closure_rights(request.user,case)
+                validate_selected_evidence(request,case,payload.get('purchase_id'))
             try:
                 saved=record_contact(request_id=key,actor=request.user,case_id=case_id,**payload);replayed=getattr(saved,'_crm_replayed',False)
             except NotFound:
@@ -196,4 +200,37 @@ def contact_request_view(request,case_id,request_id):
     result=contact_ack(request,receipt) if receipt else {'state':'unconfirmed'}
     if receipt:result['replayed']=True
     response=Response(result,status=200 if receipt else 202);response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def close_case_view(request,case_id):
+    from .contacts import selected_case
+    from .serializers import CaseCloseSerializer
+    from .services import close_case,Conflict
+    validate_requested_scope(request);case=selected_case(request,case_id)
+    from .closure import require_closure_rights
+    require_closure_rights(request.user,case)
+    serializer=CaseCloseSerializer(data=request.data);serializer.is_valid(raise_exception=True)
+    payload=dict(serializer.validated_data)
+    from .models import WorkflowReceipt
+    from .closure import validate_selected_evidence
+    if not WorkflowReceipt.objects.filter(actor=request.user,case_id=case_id,request_id=payload['request_id'],action='close_case',completed_at__isnull=False).exists():
+        validate_selected_evidence(request,case,payload.get('purchase_id'))
+    try:
+        saved=close_case(actor=request.user,case_id=case_id,**payload)
+        response=Response({'state':'closed','case_id':case_id,'can_open':True,'replayed':getattr(saved,'_crm_replayed',False)})
+    except Conflict as error:response=Response({'code':error.get_codes(),'detail':str(error.detail)},status=409)
+    response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def close_request_view(request,case_id,request_id):
+    from .closure import close_receipt
+    validate_requested_scope(request);receipt=close_receipt(request,case_id,request_id)
+    response=Response({'state':'closed','case_id':case_id,'can_open':True,'replayed':True} if receipt else {'state':'unconfirmed'},status=200 if receipt else 202)
+    response['Cache-Control']='private, no-store'
     return response

@@ -28,7 +28,9 @@ def contact_context(request,case_id):
     rows=build_monthly_clients(request,client_id=case.client_id,month=today.replace(day=1),today=today)['results']
     row=rows[0] if rows else None
     plan=_plans([case]).get(case.pk)
-    return {'case':summary,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
+    from .closure import closure_context
+    closure=closure_context(request,case,summary['restriction_active'] or case.status=='restricted_review')
+    return {'case':summary,'closure':closure,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
         'owner_eligible':contact_eligible(case.assigned_to,case.responsible_studio) if case.assigned_to_id else None,
         'today':today.isoformat(),'now':timezone.now().isoformat(),'can_view_money':has(request.user,'can_view_money'),
         'can_view_history':has(request.user,'can_view_client_interactions'),

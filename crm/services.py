@@ -462,6 +462,11 @@ def _qualifying_purchase(actor, case, purchase_id):
     if (not purchase or (purchase.studio_id and purchase.studio.site_id != case.site_id)
             or purchase.pricing_option.site_id != case.site_id):
         raise ValidationError('Qualifying purchase evidence is unavailable.')
+    return _validate_resolution_purchase(case, purchase)
+
+
+def _validate_resolution_purchase(case, purchase):
+    """Shared validation for explicitly selected evidence and scoped candidate previews."""
     option = purchase.pricing_option
     positive = purchase.quantity > 0 or (purchase.quantity == 0 and purchase.total_amount > 0)
     if (not positive or option.is_trial_class or purchase.sale_date > local_date(case.responsible_studio)
@@ -627,7 +632,7 @@ def record_contact(*, actor, case_id, channel, direction, outcome, next_step, ac
         raise ValidationError('A request to stop outreach must set the site-wide restriction.')
     if next_step == 'restrict' and outcome != 'do_not_contact':
         raise ValidationError('Record the explicit opt-out outcome before restricting outreach.')
-    if outcome == 'already_bought' and next_step not in ('await_confirmation', 'preserve'):
+    if outcome == 'already_bought' and next_step not in ('await_confirmation', 'preserve') and not (next_step == 'close' and closure_outcome == 'purchased_renewed' and purchase_id is not None):
         raise ValidationError('A reported purchase must await confirmation.')
     now = timezone.now()
     occurred_at = occurred_at or now
