@@ -160,6 +160,8 @@ Acceptance: model/service/permission tests; no auto-generated production cases.
 ## Phase 4 — deliberate case creation and assignment
 
 4.1 Dashboard Create/Open actions and existing-case owner/next contact indicators.
+    Implemented locally and accepted by the owner on 2026-11-21:
+    [scoped case summaries, read-only dialog and QA review](DASHBOARD_CASE_SUMMARIES_PHASE_4_1.md).
 4.2 Creation dialog with reference snapshot, newer evidence, studio/assignee/date/note.
 4.3 Self-claim and manager reassignment; surface disabled/ineligible employee work.
 Acceptance: each category, historic-month warnings and assignment boundaries.

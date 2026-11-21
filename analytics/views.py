@@ -1423,7 +1423,10 @@ def client_profile_view(request, client_id):
     monthly_data = build_monthly_clients(request, client_id=client.id, month=selected_month)
     monthly_detail = monthly_data['results'][0] if monthly_data['results'] else None
 
+    from crm.models import ClientContactRestriction
+    restriction_active = ClientContactRestriction.objects.filter(client=client,site_id=client.site_id,removed_at__isnull=True).exists()
     return Response({
+        "contact_restriction_active": restriction_active,
         "monthly_detail": monthly_detail,
         "metrics_available": bool(lifetime_rows),
         "client": {

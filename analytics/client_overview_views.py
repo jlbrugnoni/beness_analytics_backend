@@ -10,4 +10,11 @@ from .client_overview import build_monthly_clients
 @permission_classes([IsAuthenticated])
 @analytics_guard
 def client_monthly_overview_view(request):
-    return Response(build_monthly_clients(request))
+    from crm.read_models import client_followups
+    data=build_monthly_clients(request)
+    followups=client_followups(request,data['results'])
+    for row in data['results']:
+        row['follow_up']=followups[row['client_id']]
+    response=Response(data)
+    response['Cache-Control']='private, no-store'
+    return response
