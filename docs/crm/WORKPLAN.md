@@ -166,6 +166,8 @@ Acceptance: model/service/permission tests; no auto-generated production cases.
     Implemented locally and accepted by the owner on 2026-11-21 after successful case creation:
     [creation API, retry handling and QA review](CASE_CREATION_PHASE_4_2.md).
 4.3 Self-claim and manager reassignment; surface disabled/ineligible employee work.
+    Implemented locally and accepted by the owner on 2026-11-21 after successful manual testing:
+    [assignment permissions, retry behavior and QA review](CASE_ASSIGNMENT_PHASE_4_3.md).
 Acceptance: each category, historic-month warnings and assignment boundaries.
 
 ## Phase 5 — frontdesk board and contact dialog

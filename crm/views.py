@@ -72,3 +72,62 @@ def creation_request_view(request,request_id):
     response=Response(result,status=200 if receipt else 202)
     response['Cache-Control']='private, no-store'
     return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def assignment_context_view(request,case_id):
+    from .assignment import assignment_context
+    require(request.user,'can_view_followup_cases')
+    validate_requested_scope(request)
+    response=Response(assignment_context(request,case_id))
+    response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def assignment_view(request,case_id):
+    from .assignment import ACTIONS,assignment_receipt,assignment_ack
+    from .serializers import CaseAssignmentSerializer
+    from .read_models import case_summary
+    from .services import Conflict
+    from rest_framework.exceptions import NotFound
+    require(request.user,'can_view_followup_cases')
+    validate_requested_scope(request)
+    serializer=CaseAssignmentSerializer(data=request.data);serializer.is_valid(raise_exception=True)
+    action=serializer.validated_data['action'];key=serializer.validated_data['request_id']
+    payload=serializer.service_payload();name,cap,function=ACTIONS[action]
+    require(request.user,cap)
+    try:
+        receipt=assignment_receipt(request,case_id,key,action,payload)
+        replayed=receipt is not None
+        if receipt is None:
+            case_summary(request,case_id)  # Enforce selected scope before the service's broader actor scope.
+            try:
+                saved=function(request_id=key,actor=request.user,case_id=case_id,**payload)
+                replayed=getattr(saved,'_crm_replayed',False)
+            except NotFound:
+                # A simultaneous identical assignment can make the case no longer readable.
+                if assignment_receipt(request,case_id,key,action,payload) is None:raise
+                replayed=True
+            receipt=assignment_receipt(request,case_id,key,action,payload)
+        result=assignment_ack(request,receipt);result['replayed']=replayed
+        response=Response(result)
+    except Conflict as error:
+        response=Response({'code':error.get_codes(),'detail':str(error.detail)},status=409)
+    response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def assignment_request_view(request,case_id,request_id):
+    from .assignment import assignment_receipt,assignment_ack
+    validate_requested_scope(request)
+    receipt=assignment_receipt(request,case_id,request_id)
+    result=assignment_ack(request,receipt) if receipt else {'state':'unconfirmed'}
+    if receipt:result['replayed']=True
+    response=Response(result,status=200 if receipt else 202)
+    response['Cache-Control']='private, no-store'
+    return response
