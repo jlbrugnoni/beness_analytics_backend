@@ -1,0 +1,525 @@
+"""Transactional, permission-checked follow-up actions. No public API or automatic cases.
+
+All writes lock the client before its case, serializing site-wide restrictions and
+case operations on databases with row locking. SQLite race/idempotency release
+verification remains Phase 3.3. Return values are internal models, not public DTOs.
+"""
+from datetime import date, datetime, time
+from functools import wraps
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+from django.core.exceptions import ValidationError as ModelValidationError
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+
+from analytics.client_overview import build_monthly_clients
+from core_data.models import Client, CustomUser, ServicePurchase
+from core_data.request_scope import scoped_clients
+from .access import contact_eligible, has, identifier, require, studio_for, visible_cases
+from .models import ClientContactRestriction, FollowUpActivity, FollowUpAuditEntry, FollowUpCase
+
+
+class Conflict(APIException):
+    status_code = 409
+    default_detail = 'The follow-up changed or conflicts with existing work. Refresh before trying again.'
+    default_code = 'followup_conflict'
+
+
+def operation(function):
+    @wraps(function)
+    def guarded(*args, **kwargs):
+        actor = kwargs.get('actor')
+        if not actor or not getattr(actor, 'is_authenticated', False):
+            raise PermissionDenied('Sign in to manage follow-up work.')
+        try:
+            with transaction.atomic():
+                kwargs['actor'] = CustomUser.objects.get(pk=actor.pk, is_active=True)
+                return function(*args, **kwargs)
+        except CustomUser.DoesNotExist:
+            raise PermissionDenied('An active user is required.')
+        except ModelValidationError as error:
+            raise ValidationError(getattr(error, 'message_dict', None) or error.messages)
+        except IntegrityError:
+            raise Conflict()
+    return guarded
+
+
+def local_date(studio):
+    # Explicit mapping for the current sites; transfer within a site retains wall time.
+    zones = {'ES': 'Europe/Madrid', 'DO': 'America/Santo_Domingo'}
+    zone = zones.get(studio.site.country_code)
+    if not zone:
+        raise ValidationError('Configure a local timezone for this site before scheduling follow-up.')
+    return timezone.localdate(timezone=ZoneInfo(zone))
+
+
+def _day(value, field='contact_date'):
+    try:
+        if isinstance(value, datetime):
+            raise ValueError
+        day = value if isinstance(value, date) else date.fromisoformat(value)
+        if not 1900 <= day.year <= 2100:
+            raise ValueError
+        return day
+    except (TypeError, ValueError):
+        raise ValidationError({field: 'Provide a valid calendar date.'})
+
+
+def _time(value):
+    if value in ('', None):
+        return None
+    try:
+        result = value if isinstance(value, time) else time.fromisoformat(value)
+        if result.tzinfo is not None:
+            raise ValueError
+        return result
+    except (TypeError, ValueError):
+        raise ValidationError({'contact_time': 'Provide a local time without a timezone.'})
+
+
+def _note(value, field='note', required=True):
+    if not isinstance(value, str) or len(value) > 10000 or (required and not value.strip()):
+        raise ValidationError({field: 'Provide a short explanation.'})
+    return value.strip()
+
+
+def _lock_case(actor, case_id, expected_revision=None):
+    case_id = identifier(case_id, 'case_id')
+    case = visible_cases(actor).filter(pk=case_id).first()
+    if not case:
+        raise NotFound('Follow-up case not found.')
+    Client.objects.select_for_update().get(pk=case.client_id, site_id=case.site_id)
+    case = visible_cases(actor).select_for_update().select_related('responsible_studio__site', 'client').filter(pk=case_id).first()
+    if not case:
+        raise NotFound('Follow-up case not found.')
+    if expected_revision is not None and (type(expected_revision) is not int or expected_revision != case.revision):
+        raise Conflict()
+    return case
+
+
+def _blocked(case):
+    return ClientContactRestriction.objects.filter(client_id=case.client_id, site_id=case.site_id, removed_at__isnull=True).exists()
+
+
+def _active(case):
+    if case.status == FollowUpCase.Status.CLOSED:
+        raise ValidationError('Reopen the closed case before changing its work.')
+
+
+def _schedule_right(actor, case, note):
+    if case.assigned_to_id == actor.pk and has(actor, 'can_contact_clients'):
+        return
+    require(actor, 'can_manage_other_case_activities')
+    _note(note, 'change_note')
+
+
+def _event(actor, case, event, *, note='', before=None, after=None, activity=None, restriction=None, studio=None):
+    return FollowUpAuditEntry.objects.create(case=case, studio=studio or case.responsible_studio, actor=actor,
+        event=event, occurred_at=timezone.now(), note=note, before=before or {}, after=after or {}, activity=activity, restriction=restriction)
+
+
+def _pending(case):
+    return case.activities.filter(status='planned').first()
+
+
+def _finish(case):
+    count = case.activities.filter(status='planned').count()
+    if (case.status == 'open' and count != 1) or (case.status != 'open' and count != 0):
+        raise ValidationError('The case must have a contact plan, an internal review, or a closed/restricted state.')
+    if case.status == 'open' and _blocked(case):
+        raise ValidationError('Outreach is restricted for this client.')
+    case.revision += 1
+    case.save()
+    return case
+
+
+def _cancel(actor, case, reason):
+    pending = _pending(case)
+    if pending:
+        pending.status = 'cancelled'; pending.cancelled_at = timezone.now(); pending.cancelled_by = actor
+        pending.cancellation_note = reason; pending.save()
+    return pending
+
+
+def _plan(actor, case, contact_date, contact_time=None, note=''):
+    if case.status != 'open' or _blocked(case):
+        raise ValidationError('This case cannot receive outbound contact plans.')
+    day, clock = _day(contact_date), _time(contact_time)
+    local_date(case.responsible_studio)  # Fail closed for an unconfigured timezone.
+    pending = _pending(case)
+    before = {'date': str(pending.scheduled_date), 'time': str(pending.scheduled_time) if pending.scheduled_time else None} if pending else {}
+    if pending:
+        pending.scheduled_date = day; pending.scheduled_time = clock; pending.save()
+    else:
+        pending = FollowUpActivity.objects.create(case=case, studio=case.responsible_studio, assigned_to=case.assigned_to,
+            created_by=actor, created_at=timezone.now(), scheduled_date=day, scheduled_time=clock)
+    _event(actor, case, 'rescheduled' if before else 'scheduled', activity=pending, note=note,
+        before=before, after={'date': str(day), 'time': str(clock) if clock else None})
+    return pending
+
+
+def _recipient(user_id, studio):
+    user = CustomUser.objects.filter(pk=identifier(user_id, 'assigned_to_id'), is_active=True).first()
+    if not contact_eligible(user, studio):
+        raise ValidationError({'assigned_to': 'Select an eligible contact user for this studio.'})
+    return user
+
+
+def _creation_recipient(actor, studio, assigned_to_id):
+    if assigned_to_id is None:
+        return None
+    if str(assigned_to_id) == str(actor.pk) and has(actor, 'can_claim_followup_cases'):
+        return _recipient(actor.pk, studio)
+    require(actor, 'can_assign_followup_cases')
+    return _recipient(assigned_to_id, studio)
+
+
+@operation
+def create_case(*, actor, client_id, studio_id, opening_month, contact_date, contact_time=None, assigned_to_id=None, note=''):
+    require(actor, 'can_create_followup_cases')
+    studio = studio_for(actor, studio_id)
+    month = _day(opening_month, 'opening_month')
+    if month.day != 1 or month > local_date(studio).replace(day=1):
+        raise ValidationError({'opening_month': 'Select a current or past reference month, using its first day.'})
+    scope = SimpleNamespace(user=actor, query_params={'site': str(studio.site_id), 'studio': str(studio.pk)})
+    client = scoped_clients(scope).filter(pk=identifier(client_id, 'client_id'), site_id=studio.site_id).first()
+    if not client:
+        raise NotFound('Client not found in this studio.')
+    Client.objects.select_for_update().get(pk=client.pk)
+    if ClientContactRestriction.objects.filter(client=client, site_id=client.site_id, removed_at__isnull=True).exists():
+        raise ValidationError('New follow-up cases are blocked by a do-not-contact restriction.')
+    if FollowUpCase.objects.filter(client=client, site_id=client.site_id).exclude(status='closed').exists():
+        raise Conflict('An active follow-up already exists for this client and site.')
+    rows = build_monthly_clients(scope, client_id=client.pk, month=month)['results']
+    if not rows:
+        raise NotFound('Client situation not found.')
+    row = rows[0]; membership = row['membership']; trial = row['trial']
+    reason = row['category']
+    if reason == 'not_renewed':
+        reason = 'not_renewed_' + (membership['not_renewed_activity']['status'] or 'unknown')
+    note = _note(note, required=reason == 'other')
+    latest = row['latest_imported_facts']['last_qualifying_non_trial_purchase']
+    source = membership['source_purchase']
+    # No client contacts, monetary fields, purchase arrays or free-form source notes.
+    snapshot = {'schema_version': 1, 'month': str(month), 'origin_studio_id': studio.pk, 'category': row['category'],
+        'activity': membership['not_renewed_activity']['status'], 'is_provisional': row['is_provisional'],
+        'source_membership_purchase_id': source['id'] if source else None,
+        'membership_expiration_date': source['expiration_date'] if source else None,
+        'trial_attendance_date': trial['first_attended_date'],
+        'latest_non_trial_purchase_id': latest['id'] if latest else None,
+        'latest_non_trial_purchase_date': latest['date'] if latest else None,
+        'warning_codes': row['evidence_warnings']}
+    case = FollowUpCase.objects.create(client=client, site=client.site, responsible_studio=studio,
+        assigned_to=_creation_recipient(actor, studio, assigned_to_id), primary_reason=reason, opening_month=month,
+        opening_snapshot=snapshot, opening_note=note, created_by=actor, created_at=timezone.now())
+    _event(actor, case, 'created', after={'reason': reason, 'month': str(month), 'assigned_to_id': case.assigned_to_id})
+    _plan(actor, case, contact_date, contact_time)
+    return _finish(case)
+
+
+@operation
+def claim_case(*, actor, case_id, expected_revision=None):
+    require(actor, 'can_claim_followup_cases')
+    case = _lock_case(actor, case_id, expected_revision); _active(case)
+    if case.assigned_to_id is not None:
+        raise Conflict('Only an unassigned case can be claimed.')
+    case.assigned_to = _recipient(actor.pk, case.responsible_studio)
+    _sync_owner(case)
+    _event(actor, case, 'claimed', after={'assigned_to_id': actor.pk})
+    return _finish(case)
+
+
+def _sync_owner(case):
+    pending = _pending(case)
+    if pending:
+        # Use the in-memory new owner/studio for validation, before saving parent.
+        pending.case = case; pending.assigned_to = case.assigned_to; pending.studio = case.responsible_studio; pending.save()
+
+
+@operation
+def assign_case(*, actor, case_id, assigned_to_id=None, note='', expected_revision=None):
+    require(actor, 'can_assign_followup_cases')
+    case = _lock_case(actor, case_id, expected_revision); _active(case)
+    before = case.assigned_to_id
+    case.assigned_to = _recipient(assigned_to_id, case.responsible_studio) if assigned_to_id is not None else None
+    _sync_owner(case)
+    _event(actor, case, 'assigned', note=_note(note, required=False), before={'assigned_to_id': before}, after={'assigned_to_id': case.assigned_to_id})
+    return _finish(case)
+
+
+_UNCHANGED = object()
+
+
+@operation
+def transfer_case(*, actor, case_id, studio_id, assigned_to_id=_UNCHANGED, note='', expected_revision=None):
+    require(actor, 'can_transfer_followup_cases')
+    case = _lock_case(actor, case_id, expected_revision); _active(case)
+    destination = studio_for(actor, studio_id)
+    if destination.site_id != case.site_id:
+        raise ValidationError('A case can only transfer within its existing site.')
+    explanation = _note(note)
+    before = {'studio_id': case.responsible_studio_id, 'assigned_to_id': case.assigned_to_id}
+    local_date(destination)
+    if assigned_to_id is _UNCHANGED:
+        if case.assigned_to_id:
+            _recipient(case.assigned_to_id, destination)
+    elif assigned_to_id is None:
+        case.assigned_to = None  # Transfer may explicitly return work to unassigned.
+    else:
+        require(actor, 'can_assign_followup_cases')
+        case.assigned_to = _recipient(assigned_to_id, destination)
+    case.responsible_studio = destination
+    _sync_owner(case)  # Same-site local calendar date/time are preserved exactly.
+    _event(actor, case, 'transferred', note=explanation, before=before,
+        after={'studio_id': destination.pk, 'assigned_to_id': case.assigned_to_id, 'timing': 'local_date_time_unchanged'})
+    return _finish(case)
+
+
+@operation
+def schedule_contact(*, actor, case_id, contact_date, contact_time=None, change_note='', expected_revision=None):
+    case = _lock_case(actor, case_id, expected_revision); _active(case)
+    _schedule_right(actor, case, change_note)
+    _plan(actor, case, contact_date, contact_time, _note(change_note, required=False))
+    return _finish(case)
+
+
+def _await(actor, case, review_date, note):
+    _cancel(actor, case, 'Awaiting purchase confirmation; outreach paused.')
+    if _blocked(case) or case.status == 'restricted_review':
+        raise ValidationError('Resolve restricted review before changing to purchase confirmation.')
+    case.status='awaiting_confirmation'; case.review_date=_day(review_date, 'review_date')
+    case.purchase_report_note=_note(note, 'purchase_note'); case.purchase_reported_at=timezone.now(); case.purchase_reported_by=actor
+    _event(actor, case, 'awaiting_confirmation', note=case.purchase_report_note, after={'review_date': str(case.review_date)})
+
+
+@operation
+def report_purchase(*, actor, case_id, review_date, note, expected_revision=None):
+    case = _lock_case(actor, case_id, expected_revision); _active(case)
+    _schedule_right(actor, case, note)
+    _await(actor, case, review_date, note)
+    return _finish(case)
+
+
+@operation
+def reschedule_review(*, actor, case_id, review_date, note='', expected_revision=None):
+    case = _lock_case(actor, case_id, expected_revision); _active(case)
+    _schedule_right(actor, case, note)
+    if case.status not in ('awaiting_confirmation', 'restricted_review'):
+        raise ValidationError('This case has no internal review work.')
+    before = str(case.review_date) if case.review_date else None
+    case.review_date = _day(review_date, 'review_date')
+    _event(actor, case, 'review_changed', note=_note(note, required=False), before={'review_date': before}, after={'review_date': str(case.review_date)})
+    return _finish(case)
+
+
+@operation
+def resume_outreach(*, actor, case_id, contact_date, contact_time=None, note, expected_revision=None):
+    case = _lock_case(actor, case_id, expected_revision); _active(case)
+    _schedule_right(actor, case, note)
+    if case.status not in ('awaiting_confirmation', 'restricted_review') or _blocked(case):
+        raise ValidationError('Outreach cannot resume in the current state.')
+    explanation = _note(note)
+    before = case.status; case.status='open'; case.review_date=None
+    _plan(actor, case, contact_date, contact_time, explanation)
+    _event(actor, case, 'outreach_resumed', note=explanation, before={'status': before}, after={'status': 'open'})
+    return _finish(case)
+
+
+def _qualifying_purchase(actor, case, purchase_id):
+    if purchase_id is None:
+        raise ValidationError('An imported qualifying purchase is required; reported purchases await confirmation.')
+    from core_data.access import scoped_queryset_for_user
+    purchases = ServicePurchase.objects.select_related('pricing_option', 'studio').filter(
+        pk=identifier(purchase_id, 'purchase_id'), client_id=case.client_id, site_id=case.site_id)
+    if not has(actor, 'can_view_cross_studio_confirmation'):
+        # Hidden and nonexistent evidence have the same response: no ID-probing oracle.
+        purchases = scoped_queryset_for_user(purchases, actor, studio_field='studio_id')
+    purchase = purchases.first()
+    if (not purchase or (purchase.studio_id and purchase.studio.site_id != case.site_id)
+            or purchase.pricing_option.site_id != case.site_id):
+        raise ValidationError('Qualifying purchase evidence is unavailable.')
+    option = purchase.pricing_option
+    positive = purchase.quantity > 0 or (purchase.quantity == 0 and purchase.total_amount > 0)
+    if (not positive or option.is_trial_class or purchase.sale_date > local_date(case.responsible_studio)
+            or (case.primary_reason == 'trial' and purchase.total_amount <= 0)):
+        raise ValidationError('This purchase does not satisfy the follow-up objective.')
+    snapshot = case.opening_snapshot
+    membership_reason = case.primary_reason.startswith('not_renewed') or case.primary_reason in ('new_member', 'retained_member', 'reactivated_member')
+    if membership_reason:
+        start = purchase.activation_date or purchase.sale_date
+        expiry = purchase.expiration_date
+        previous_expiry = snapshot.get('membership_expiration_date')
+        if (not option.track_retention or not expiry or expiry < case.opening_month or (expiry - start).days + 1 < 15
+                or (previous_expiry and expiry <= date.fromisoformat(previous_expiry))
+                or purchase.pk == snapshot.get('source_membership_purchase_id')):
+            raise ValidationError('Renewal follow-up requires a new qualifying membership, not an extra class purchase.')
+    baseline = snapshot.get('trial_attendance_date') if case.primary_reason == 'trial' else str(case.opening_month)
+    if not membership_reason and purchase.sale_date < date.fromisoformat(baseline or str(case.opening_month)):
+        raise ValidationError('This purchase predates the follow-up objective.')
+    if case.primary_reason != 'trial' and purchase.pk == snapshot.get('latest_non_trial_purchase_id'):
+        raise ValidationError('The purchase already present at opening is not new resolution evidence.')
+    return purchase
+
+
+def _close(actor, case, outcome, note='', purchase_id=None):
+    _active(case)
+    require(actor, 'can_close_own_followup_cases' if case.assigned_to_id == actor.pk else 'can_close_other_followup_cases')
+    restricted = _blocked(case) or case.status == 'restricted_review'
+    if restricted:
+        require(actor, 'can_close_do_not_contact_cases')
+    if outcome not in FollowUpCase.Closure.values:
+        raise ValidationError({'outcome': 'Select a closure outcome.'})
+    if outcome == 'do_not_contact' and not _blocked(case):
+        raise ValidationError('Set the client restriction before closing for do not contact.')
+    if outcome != 'purchased_renewed' and purchase_id is not None:
+        raise ValidationError('Purchase evidence is only used for Purchased / renewed.')
+    purchase = _qualifying_purchase(actor, case, purchase_id) if outcome == 'purchased_renewed' else None
+    explanation = _note(note, required=purchase is None)
+    _cancel(actor, case, 'Case closed; remaining outreach cancelled.')
+    case.status='closed'; case.review_date=None; case.closure_outcome=outcome; case.closure_note=explanation
+    case.closed_at=timezone.now(); case.closed_by=actor; case.closing_purchase=purchase
+    _event(actor, case, 'closed', note=explanation, after={'outcome': outcome, 'supported_purchase': bool(purchase)})
+
+
+@operation
+def close_case(*, actor, case_id, outcome, note='', purchase_id=None, expected_revision=None):
+    case = _lock_case(actor, case_id, expected_revision)
+    _close(actor, case, outcome, note, purchase_id)
+    return _finish(case)
+
+
+@operation
+def reopen_case(*, actor, case_id, contact_date, contact_time=None, note, assigned_to_id=_UNCHANGED, expected_revision=None):
+    require(actor, 'can_reopen_followup_cases')
+    case = _lock_case(actor, case_id, expected_revision)
+    if case.status != 'closed' or _blocked(case):
+        raise ValidationError('This case cannot be reopened.')
+    if FollowUpCase.objects.filter(client_id=case.client_id, site_id=case.site_id).exclude(status='closed').exclude(pk=case.pk).exists():
+        raise Conflict('Another active follow-up already exists for this client and site.')
+    explanation = _note(note)
+    before = {'outcome': case.closure_outcome, 'closed_at': case.closed_at.isoformat(), 'assigned_to_id': case.assigned_to_id}
+    if assigned_to_id is _UNCHANGED:
+        if case.assigned_to_id:
+            _recipient(case.assigned_to_id, case.responsible_studio)
+    elif assigned_to_id is None:
+        if case.assigned_to_id is not None:
+            require(actor, 'can_assign_followup_cases')
+        case.assigned_to = None
+    elif str(assigned_to_id) != str(case.assigned_to_id):
+        case.assigned_to = _creation_recipient(actor, case.responsible_studio, assigned_to_id)
+    else:
+        case.assigned_to = _recipient(assigned_to_id, case.responsible_studio)
+    case.status='open'; case.closed_at=None; case.closed_by=None; case.closure_outcome=''; case.closure_note=''; case.closing_purchase=None
+    _plan(actor, case, contact_date, contact_time, explanation)
+    _event(actor, case, 'reopened', note=explanation, before=before, after={'status': 'open', 'assigned_to_id': case.assigned_to_id})
+    return _finish(case)
+
+
+def _restrict(actor, client, studio, note):
+    if ClientContactRestriction.objects.filter(client=client, site=client.site, removed_at__isnull=True).exists():
+        raise Conflict('A do-not-contact restriction is already active.')
+    restriction = ClientContactRestriction.objects.create(client=client, site=client.site, studio=studio,
+        created_by=actor, created_at=timezone.now(), reason=_note(note))
+    case = FollowUpCase.objects.select_for_update().filter(client=client, site=client.site).exclude(status='closed').first()
+    if case:
+        _cancel(actor, case, 'Site-wide outreach restriction; manager review required.')
+        case.status='restricted_review'; case.review_date=local_date(case.responsible_studio)
+        _event(actor, case, 'restriction_set', restriction=restriction, studio=studio)
+        _finish(case)
+    else:
+        previous = FollowUpCase.objects.filter(client=client, site=client.site).first()
+        if previous:
+            _event(actor, previous, 'restriction_set', restriction=restriction, studio=studio)
+    return restriction
+
+
+@operation
+def set_do_not_contact(*, actor, client_id, studio_id, note):
+    require(actor, 'can_contact_clients')
+    studio = studio_for(actor, studio_id)
+    scope = SimpleNamespace(user=actor, query_params={'site': str(studio.site_id), 'studio': str(studio.pk)})
+    client = scoped_clients(scope).filter(pk=identifier(client_id, 'client_id'), site_id=studio.site_id).first()
+    if not client:
+        raise NotFound('Client not found in this studio.')
+    Client.objects.select_for_update().get(pk=client.pk)
+    return _restrict(actor, client, studio, note)
+
+
+@operation
+def remove_do_not_contact(*, actor, client_id, studio_id, note):
+    require(actor, 'can_remove_do_not_contact')
+    studio = studio_for(actor, studio_id)
+    scope = SimpleNamespace(user=actor, query_params={'site': str(studio.site_id), 'studio': str(studio.pk)})
+    client = scoped_clients(scope).filter(pk=identifier(client_id, 'client_id'), site_id=studio.site_id).first()
+    if not client:
+        raise NotFound('Client not found in this studio.')
+    Client.objects.select_for_update().get(pk=client.pk)
+    restriction = ClientContactRestriction.objects.select_for_update().filter(client=client, site=client.site, removed_at__isnull=True).first()
+    if not restriction:
+        raise NotFound('Active restriction not found.')
+    restriction.removed_at=timezone.now(); restriction.removed_by=actor; restriction.removal_note=_note(note); restriction.save()
+    case = FollowUpCase.objects.select_for_update().filter(client=client, site=client.site).exclude(status='closed').first()
+    if case:
+        _event(actor, case, 'restriction_removed', restriction=restriction, studio=studio)
+        _finish(case)  # Manager review remains; never resumes/schedules automatically.
+    else:
+        previous = FollowUpCase.objects.filter(client=client, site=client.site).first()
+        if previous:
+            _event(actor, previous, 'restriction_removed', restriction=restriction, studio=studio)
+    return restriction
+
+
+@operation
+def record_contact(*, actor, case_id, channel, direction, outcome, next_step, activity_id=None, occurred_at=None,
+                   notes='', contact_date=None, contact_time=None, review_date=None, purchase_note='',
+                   closure_outcome=None, closure_note='', purchase_id=None, change_note='', expected_revision=None):
+    require(actor, 'can_contact_clients')
+    case = _lock_case(actor, case_id, expected_revision); _active(case)
+    other = case.assigned_to_id != actor.pk
+    if other:
+        require(actor, 'can_record_other_case_interactions')
+    if direction not in FollowUpActivity.Direction.values or channel not in FollowUpActivity.Channel.values or outcome not in FollowUpActivity.Outcome.values:
+        raise ValidationError('Select a valid channel, direction and outcome.')
+    if direction == 'outbound' and (case.status != 'open' or _blocked(case)):
+        raise ValidationError('Outbound outreach is paused or restricted.')
+    if outcome == 'do_not_contact' and next_step != 'restrict' and not (next_step == 'preserve' and direction == 'inbound' and _blocked(case)):
+        raise ValidationError('A request to stop outreach must set the site-wide restriction.')
+    if next_step == 'restrict' and outcome != 'do_not_contact':
+        raise ValidationError('Record the explicit opt-out outcome before restricting outreach.')
+    if outcome == 'already_bought' and next_step not in ('await_confirmation', 'preserve'):
+        raise ValidationError('A reported purchase must await confirmation.')
+    now = timezone.now()
+    occurred_at = occurred_at or now
+    if not isinstance(occurred_at, datetime) or timezone.is_naive(occurred_at) or occurred_at > now:
+        raise ValidationError({'occurred_at': 'Provide an actual contact time, with timezone, no later than now.'})
+    notes = _note(notes, required=False)
+    if next_step == 'preserve':
+        incoming_review = direction == 'inbound' and case.status in ('awaiting_confirmation', 'restricted_review')
+        if (not other and not incoming_review) or activity_id is not None:
+            raise ValidationError('Preserve the existing next action only for unscheduled coverage or incoming contact during review.')
+    elif next_step in ('schedule', 'await_confirmation'):
+        _schedule_right(actor, case, change_note)
+    elif next_step not in ('close', 'restrict'):
+        raise ValidationError('Choose the next contact, purchase review, closure or permitted coverage action.')
+    if activity_id is not None:
+        activity = case.activities.filter(pk=identifier(activity_id, 'activity_id'), status='planned').first()
+        if not activity or direction != 'outbound':
+            raise ValidationError('Select this case’s current planned outbound contact.')
+    else:
+        activity = FollowUpActivity(case=case, studio=case.responsible_studio, assigned_to=case.assigned_to, created_by=actor, created_at=now)
+    activity.status='completed'; activity.channel=channel; activity.direction=direction; activity.outcome=outcome
+    activity.completed_at=occurred_at; activity.recorded_at=now; activity.performed_by=actor; activity.notes=notes; activity.save()
+    _event(actor, case, 'contact_recorded', activity=activity, after={'direction': direction, 'channel': channel, 'outcome': outcome, 'next_step': next_step})
+    if next_step == 'schedule':
+        _plan(actor, case, contact_date, contact_time, _note(change_note, required=False))
+    elif next_step == 'await_confirmation':
+        _await(actor, case, review_date, purchase_note)
+    elif next_step == 'close':
+        _close(actor, case, closure_outcome, closure_note, purchase_id)
+    elif next_step == 'restrict':
+        _restrict(actor, case.client, case.responsible_studio, notes)
+        case.refresh_from_db()
+        return case  # Restriction operation already advances the case revision.
+    return _finish(case)

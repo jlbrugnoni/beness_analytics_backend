@@ -149,6 +149,8 @@ Acceptance: compare representative real months; test single/multiple-studio user
     Implemented locally and accepted by the owner on 2026-11-21:
     [models, integrity boundaries and verification](CRM_MODELS_PHASE_3_1.md).
 3.2 Guarded create/claim/assign/schedule/complete/report-purchase/close/reopen actions.
+    Implemented locally and accepted by the owner on 2026-11-21:
+    [guarded workflows and verification](CRM_WORKFLOWS_PHASE_3_2.md).
 3.3 Constraints, revision checks, duplicate submissions, atomic next activity creation,
     history preservation and concurrency tests. SQLite cannot prove PostgreSQL locking.
 Acceptance: model/service/permission tests; no auto-generated production cases.

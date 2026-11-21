@@ -242,3 +242,15 @@ class CrmModelTests(TestCase):
         self.assertEqual(before,[model.objects.count() for model in models])
         self.assertIn('PASS',output.getvalue())
         self.assertIn('rolled back',output.getvalue())
+
+    def test_service_walkthrough_is_local_only_and_disposable(self):
+        from unittest.mock import patch
+        from django.core.management.base import CommandError
+        from crm.management.commands.verify_crm_workflows import Command
+        with self.assertRaises(CommandError):call_command('verify_crm_workflows',stdout=StringIO())
+        models=(Site,Studio,Client,CustomUser,FollowUpCase,FollowUpActivity,FollowUpAuditEntry,ClientContactRestriction)
+        before=[model.objects.count() for model in models];output=StringIO()
+        with patch.object(Command,'assert_local_working_copy'):
+            call_command('verify_crm_workflows',stdout=output)
+        self.assertEqual(before,[model.objects.count() for model in models])
+        self.assertIn('PASS: all synthetic workflow examples rolled back',output.getvalue())
