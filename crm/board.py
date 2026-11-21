@@ -1,0 +1,102 @@
+"""Bounded, read-only operational queues. Analysis months never determine current work."""
+from collections import defaultdict
+from django.db.models import Case,Count,DateField,Exists,F,OuterRef,Q,Subquery,Value,When
+from django.db.models.functions import Coalesce
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+from .access import has,require
+from .models import ClientContactRestriction,FollowUpActivity
+from .read_models import _case_dto,_plans,_selected_cases,_selected_studios
+from .services import studio_timezone
+
+COLUMNS=('overdue','today','upcoming','awaiting_confirmation')
+OWNERSHIPS=('mine','unassigned','all')
+PARAMETERS={'site','studio','ownership','column','search','page','page_size'}
+
+
+def _number(params,name,default,maximum):
+    raw=params.get(name,str(default))
+    if not isinstance(raw,str) or not raw.isascii() or not raw.isdigit() or len(raw)>len(str(maximum)) or not 1<=int(raw)<=maximum:
+        raise ValidationError({name:f'Provide a whole number between 1 and {maximum}.'})
+    return int(raw)
+
+
+def board_filters(request):
+    params=request.query_params
+    unknown=set(params)-PARAMETERS
+    if unknown:raise ValidationError({key:'This board filter is not accepted.' for key in sorted(unknown)})
+    if hasattr(params,'getlist'):
+        repeated=[key for key in params if len(params.getlist(key))!=1]
+        if repeated:raise ValidationError({key:'Provide this filter only once.' for key in repeated})
+    ownership=params.get('ownership','mine');column=params.get('column','today')
+    if ownership not in OWNERSHIPS:raise ValidationError({'ownership':'Select mine, unassigned or all.'})
+    if column not in (*COLUMNS,'needs_review'):raise ValidationError({'column':'Select a board column or needs_review.'})
+    if ownership=='all':require(request.user,'can_view_other_cases')
+    search=params.get('search','').strip()
+    if len(search)>200:raise ValidationError({'search':'Use at most 200 characters.'})
+    return {'ownership':ownership,'column':column,'search':search,
+        'page':_number(params,'page',1,1000000),'page_size':_number(params,'page_size',25,100)}
+
+
+def _queues(request,studios,now):
+    dates=defaultdict(list);clocks=[]
+    for studio in studios:
+        zone=studio_timezone(studio);today=timezone.localdate(now,timezone=zone)
+        dates[today].append(studio.pk)
+        clocks.append({'id':studio.pk,'name':studio.name,'site_id':studio.site_id,'today':today.isoformat(),'timezone':str(zone)})
+    planned=FollowUpActivity.objects.filter(case_id=OuterRef('pk'),status='planned',
+        studio_id=OuterRef('responsible_studio_id'),studio__site_id=OuterRef('site_id')).filter(
+        Q(assigned_to_id=OuterRef('assigned_to_id')) | Q(assigned_to__isnull=True,case__assigned_to__isnull=True))
+    restrictions=ClientContactRestriction.objects.filter(client_id=OuterRef('client_id'),site_id=OuterRef('site_id'),removed_at__isnull=True)
+    rows=_selected_cases(request).exclude(status='closed').annotate(
+        _local_today=Case(*[When(responsible_studio_id__in=ids,then=Value(day)) for day,ids in dates.items()],default=Value(None),output_field=DateField()),
+        _planned_date=Subquery(planned.values('scheduled_date')[:1]),
+        _planned_time=Subquery(planned.values('scheduled_time')[:1]),_contact_restricted=Exists(restrictions))
+    paused=Q(_contact_restricted=True)|Q(status='restricted_review')
+    missing=Q(status='open',_planned_date__isnull=True)
+    rows=rows.annotate(_queue=Case(
+        When(paused|missing,then=Value('needs_review')),
+        When(status='awaiting_confirmation',then=Value('awaiting_confirmation')),
+        When(_planned_date__lt=F('_local_today'),then=Value('overdue')),
+        When(_planned_date=F('_local_today'),then=Value('today')),
+        default=Value('upcoming')),
+        _action_date=Case(When(status__in=['awaiting_confirmation','restricted_review'],then=F('review_date')),default=F('_planned_date'),output_field=DateField()))
+    return rows,clocks
+
+
+def board_data(request):
+    require(request.user,'can_view_followup_cases')
+    filters=board_filters(request);now=timezone.now()
+    studios=list(_selected_studios(request).select_related('site').order_by('site_id','name','pk'))
+    rows,clocks=_queues(request,studios,now)
+    if filters['ownership']=='mine':rows=rows.filter(assigned_to=request.user)
+    elif filters['ownership']=='unassigned':rows=rows.filter(assigned_to__isnull=True)
+    if filters['search']:rows=rows.filter(Q(client__name__icontains=filters['search'])|Q(client__mindbody_id__icontains=filters['search']))
+    review=Q(_queue='needs_review') | Q(_queue='awaiting_confirmation',review_date__lte=F('_local_today'))
+    counts=rows.aggregate(total=Count('pk'),**{key:Count('pk',filter=Q(_queue=key)) for key in COLUMNS},
+        needs_review=Count('pk',filter=review),paused=Count('pk',filter=Q(_contact_restricted=True)|Q(status='restricted_review')),
+        missing_plan=Count('pk',filter=Q(_queue='needs_review',_contact_restricted=False,status='open')),
+        awaiting_due=Count('pk',filter=Q(_queue='awaiting_confirmation',review_date__lte=F('_local_today'))))
+    selected=rows.filter(review if filters['column']=='needs_review' else Q(_queue=filters['column']))
+    count=counts[filters['column']];offset=(filters['page']-1)*filters['page_size']
+    cases=list(selected.select_related('assigned_to','responsible_studio','client').order_by(
+        F('_action_date').asc(nulls_last=True),F('_planned_time').asc(nulls_last=True),'client__name','pk')[offset:offset+filters['page_size']])
+    plans=_plans(cases);context_studios={studio.pk for studio in studios}
+    results=[]
+    for case in cases:
+        dto=_case_dto(case,plans,context_studios,case._contact_restricted)
+        paused=case._contact_restricted or case.status=='restricted_review'
+        missing=case.status=='open' and case._planned_date is None
+        due=case._action_date
+        reason='contact_restricted' if case._contact_restricted else 'restricted_review' if paused else 'missing_plan' if missing else 'confirmation_due' if case._queue=='awaiting_confirmation' and due<=case._local_today else None
+        dto.update(site_id=case.site_id,queue={'column':case._queue,'contact_paused':paused,
+            'needs_review':reason is not None,'review_reason':reason,
+            'next_action_date':due.isoformat() if due else None,
+            'timing':('overdue' if due<case._local_today else 'today' if due==case._local_today else 'upcoming') if due else 'unscheduled'})
+        results.append(dto)
+    return {'computed_at':now.isoformat(),'filters':filters,'ownership_options':['mine','unassigned']+(['all'] if has(request.user,'can_view_other_cases') else []),
+        'scope':{'studios':clocks,'includes_inaccessible_studios':False},
+        'active_total':counts['total'],'columns':[{'key':key,'count':counts[key]} for key in COLUMNS],
+        'needs_review':{'count':counts['needs_review'],'paused_count':counts['paused'],'missing_plan_count':counts['missing_plan'],'awaiting_due_count':counts['awaiting_due']},
+        'count':count,'page':filters['page'],'page_size':filters['page_size'],
+        'has_next':offset+filters['page_size']<count,'has_previous':filters['page']>1 and count>0,'results':results}

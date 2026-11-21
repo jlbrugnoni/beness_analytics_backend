@@ -131,3 +131,14 @@ def assignment_request_view(request,case_id,request_id):
     response=Response(result,status=200 if receipt else 202)
     response['Cache-Control']='private, no-store'
     return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def board_view(request):
+    from .board import board_data
+    require(request.user,'can_view_followup_cases')
+    validate_requested_scope(request)
+    response=Response(board_data(request))
+    response['Cache-Control']='private, no-store'
+    return response

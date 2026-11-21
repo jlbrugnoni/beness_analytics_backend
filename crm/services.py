@@ -151,13 +151,17 @@ def operation(function):
     return guarded
 
 
-def local_date(studio):
+def studio_timezone(studio):
     # Explicit mapping for the current sites; transfer within a site retains wall time.
     zones = {'ES': 'Europe/Madrid', 'DO': 'America/Santo_Domingo'}
     zone = zones.get(studio.site.country_code)
     if not zone:
         raise ValidationError('Configure a local timezone for this site before scheduling follow-up.')
-    return timezone.localdate(timezone=ZoneInfo(zone))
+    return ZoneInfo(zone)
+
+
+def local_date(studio):
+    return timezone.localdate(timezone=studio_timezone(studio))
 
 
 def _day(value, field='contact_date'):

@@ -173,6 +173,8 @@ Acceptance: each category, historic-month warnings and assignment boundaries.
 ## Phase 5 — frontdesk board and contact dialog
 
 5.1 Date/lifecycle queries using responsible studio local date.
+    Implemented locally and accepted by the owner on 2026-11-21:
+    [scoped board API, queue rules and review report](BOARD_DATA_PHASE_5_1.md).
 5.2 My/Unassigned/authorized All views; desktop cards and mobile column tabs.
 5.3 Situation/contact/history dialog, actual-contact recording and contact shortcuts.
 5.4 Require a deliberate next step: next activity, awaiting confirmation or closure.
