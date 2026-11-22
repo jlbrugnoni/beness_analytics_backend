@@ -2,6 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from . import views
+from .contact_views import followup_assignees
 from .purchase_review_api import ServicePurchaseMatchReviewViewSet
 
 
@@ -40,6 +41,7 @@ urlpatterns = [
     path("login", views.login_view, name="login"),
     path("validate-token", views.validate_token_view, name="validate-token"),
     path("logout", views.logout_view, name="logout"),
+    path("followup-assignees/", followup_assignees, name="followup-assignees"),
     path("me/permissions/", views.me_permissions, name="me-permissions"),
     path("me/language/", views.me_language, name="me-language"),
     path("all_users/", views.all_users, name="all-users"),

@@ -1241,7 +1241,6 @@ class ClientDirectoryTests(TestCase):
             reverse("analytics-client-directory"),
             {
                 "site": self.site.id,
-                "studio": self.studio_b.id,
                 "month": "2026-05",
                 "metric_period": "month",
             },
@@ -1308,7 +1307,6 @@ class ClientDirectoryTests(TestCase):
             reverse("analytics-client-directory"),
             {
                 "site": self.site.id,
-                "studio": self.studio_b.id,
                 "month": "2026-05",
                 "search": "Ana",
                 "status": "retained",
@@ -1329,6 +1327,10 @@ class ClientDirectoryTests(TestCase):
         )
         profile, _ = UserAccessProfile.objects.get_or_create(user=viewer)
         profile.allowed_sites.add(self.site)
+        profile.can_view_client_dashboard = True
+        profile.can_view_client_profiles = True
+        profile.can_view_client_rankings = True
+        profile.save(update_fields=["can_view_client_dashboard", "can_view_client_profiles", "can_view_client_rankings"])
         self.api.force_authenticate(viewer)
 
         response = self.api.get(
@@ -1445,13 +1447,17 @@ class ClientDirectoryTests(TestCase):
             "2026-05-01",
         )
 
-    def test_client_profile_is_all_studio_and_respects_money_permission(self):
+    def test_client_profile_all_authorized_studios_and_respects_money_permission(self):
         viewer = CustomUser.objects.create_user(
             email="profile-viewer@example.com",
             password="testpass123",
         )
         profile, _ = UserAccessProfile.objects.get_or_create(user=viewer)
         profile.allowed_sites.add(self.site)
+        profile.can_view_client_dashboard = True
+        profile.can_view_client_profiles = True
+        profile.can_view_client_rankings = True
+        profile.save(update_fields=["can_view_client_dashboard", "can_view_client_profiles", "can_view_client_rankings"])
         self.api.force_authenticate(viewer)
 
         with patch("analytics.views.date", wraps=date) as mocked_date:
@@ -1461,12 +1467,11 @@ class ClientDirectoryTests(TestCase):
                 {
                     "period": "month",
                     "month": "2026-05",
-                    "studio": self.studio_b.id,
                 },
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn("scope", response.data)
+        self.assertEqual(set(response.data["scope"]["studio_ids"]), {self.studio_a.pk, self.studio_b.pk})
         self.assertEqual(response.data["selected_period"]["attended_visits"], 5)
         self.assertEqual(response.data["selected_period"]["membership_months"], 1)
         self.assertIsNone(response.data["selected_period"]["total_spending"])
@@ -1613,6 +1618,10 @@ class ClientDirectoryTests(TestCase):
         )
         profile, _ = UserAccessProfile.objects.get_or_create(user=viewer)
         profile.allowed_sites.add(self.site)
+        profile.can_view_client_dashboard = True
+        profile.can_view_client_profiles = True
+        profile.can_view_client_rankings = True
+        profile.save(update_fields=["can_view_client_dashboard", "can_view_client_profiles", "can_view_client_rankings"])
         self.api.force_authenticate(viewer)
 
         response = self.api.get(

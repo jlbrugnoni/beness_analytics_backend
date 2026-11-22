@@ -12,6 +12,7 @@ from html.parser import HTMLParser
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from crm.source import batch_source_changes, note_studios
 from .room_identity import resolve_room
 
 from .models import (
@@ -1703,6 +1704,7 @@ def import_trainer_availability_report(uploaded_file, site, uploaded_by=None, ro
 
 
 @transaction.atomic
+@batch_source_changes
 def import_attendance_report(uploaded_file, site, uploaded_by=None):
     file_hash = uploaded_file_hash(uploaded_file)
     preview = preview_attendance_report(uploaded_file, site)
@@ -2013,12 +2015,14 @@ def import_attendance_report(uploaded_file, site, uploaded_by=None):
             )
             .exclude(natural_key__in=current_visit_candidates.keys())
         )
+        removed_studios=set(removed_queryset.values_list("visit_studio_id",flat=True))
         stats["attendance_removed"] = removed_queryset.update(
             is_active=False,
             removed_seen_import=report_import,
             removed_at=timezone.now(),
             removed_reason="missing_from_latest_import",
         )
+        if stats["attendance_removed"]:note_studios(removed_studios)
 
     for row in rows_to_import["invalid_rows"]:
         AttendanceRawRow.objects.create(
@@ -2302,6 +2306,7 @@ def sale_snapshot(payload, related):
 
 
 @transaction.atomic
+@batch_source_changes
 def import_sales_report(uploaded_file, site, uploaded_by=None):
     preview = preview_sales_report(uploaded_file, site)
     if not preview["is_valid_schema"]:
@@ -2770,6 +2775,7 @@ def service_purchase_import_impact(site, studio, valid_rows):
 
 
 @transaction.atomic
+@batch_source_changes
 def import_sales_by_service_report(uploaded_file, site, uploaded_by=None, studio=None):
     if not studio:
         raise ValueError("Studio is required for Sales by Service imports.")

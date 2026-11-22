@@ -1,3 +1,4 @@
+from crm.source import batch_source_changes
 import json
 from datetime import date, timedelta
 
@@ -25,7 +26,7 @@ from .importers import (
     preview_report,
 )
 from .schedule_reconciliation import reconcile_scheduled_classes_from_templates
-from .access import get_or_create_user_access_profile, resolve_access_payload, scoped_queryset_for_user, user_has_capability
+from .access import get_or_create_user_access_profile, resolve_access_payload, scoped_queryset_for_user, scoped_site_navigation_for_user, user_has_capability
 from .permissions import CapabilityPermission
 from .models import (
     AttendanceRawRow,
@@ -277,6 +278,8 @@ class SiteViewSet(viewsets.ModelViewSet):
     write_capability = "can_edit_data"
 
     def get_queryset(self):
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return scoped_site_navigation_for_user(Site.objects.all(), self.request.user)
         return scoped_queryset_for_user(Site.objects.all(), self.request.user, site_field="id")
 
 
@@ -286,11 +289,23 @@ class StudioViewSet(viewsets.ModelViewSet):
     write_capability = "can_edit_data"
 
     def get_queryset(self):
-        return scoped_queryset_for_user(
+        queryset = scoped_queryset_for_user(
             Studio.objects.select_related("site").all(),
             self.request.user,
             studio_field="id",
         )
+        for parameter, field in (("site", "site_id"), ("studio", "pk")):
+            value = self.request.query_params.get(parameter)
+            if value is not None:
+                from rest_framework.exceptions import ValidationError as APIValidationError
+                try:
+                    identifier = int(value)
+                    if identifier <= 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise APIValidationError({parameter: "Select a valid location."})
+                queryset = queryset.filter(**{field: identifier})
+        return queryset
 
 
 class RoomViewSet(viewsets.ModelViewSet):
@@ -353,13 +368,30 @@ class RoomViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-class ClientViewSet(viewsets.ModelViewSet):
+class CRMSourceWriteMixin:
+    @batch_source_changes
+    def perform_create(self,serializer):
+        return super().perform_create(serializer)
+
+    @batch_source_changes
+    def perform_update(self,serializer):
+        return super().perform_update(serializer)
+
+    @batch_source_changes
+    def perform_destroy(self,instance):
+        return super().perform_destroy(instance)
+
+
+class ClientViewSet(CRMSourceWriteMixin,viewsets.ModelViewSet):
+    read_capabilities_any = ("can_view_client_profiles", "can_upload_data")
     serializer_class = ClientSerializer
     permission_classes = [IsAuthenticated, CapabilityPermission]
     write_capability = "can_edit_data"
 
     def get_queryset(self):
-        return scoped_queryset_for_user(Client.objects.select_related("site").all(), self.request.user)
+        from .request_scope import scoped_clients, validate_requested_scope
+        validate_requested_scope(self.request)
+        return scoped_clients(self.request)
 
 
 class StaffMemberViewSet(viewsets.ModelViewSet):
@@ -380,7 +412,7 @@ class ServiceCategoryViewSet(viewsets.ModelViewSet):
         return scoped_queryset_for_user(ServiceCategory.objects.select_related("site").all(), self.request.user)
 
 
-class PricingOptionViewSet(viewsets.ModelViewSet):
+class PricingOptionViewSet(CRMSourceWriteMixin,viewsets.ModelViewSet):
     serializer_class = PricingOptionSerializer
     permission_classes = [IsAuthenticated, CapabilityPermission]
     write_capability = "can_edit_data"
@@ -1241,6 +1273,7 @@ class ReportImportViewSet(viewsets.ModelViewSet):
         })
 
     @action(detail=True, methods=["post"], url_path="rollback")
+    @batch_source_changes
     def rollback(self, request, pk=None):
         if not settings.ENABLE_ANALYTICS_RESET:
             return Response(

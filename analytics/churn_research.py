@@ -15,7 +15,7 @@ from analytics.models import (
     ClientStudioWeeklyMetric,
     MembershipMonthStatus,
 )
-from core_data.access import scoped_queryset_for_user
+from core_data.request_scope import scope_queryset
 from core_data.models import AttendanceVisit
 
 
@@ -196,9 +196,9 @@ def build_churn_research_dataset(
         .filter(status__in=ACTIVE_STATUSES)
         .order_by("month", "client__name")
     )
-    statuses = scoped_queryset_for_user(
+    statuses = scope_queryset(
         statuses,
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -215,6 +215,9 @@ def build_churn_research_dataset(
         return []
 
     statuses = list(statuses.filter(month__range=(start_month, end_month)))
+    from core_data.models import ServicePurchase
+    visible_sources = set(scope_queryset(ServicePurchase.objects.filter(pk__in=[row.source_purchase_id for row in statuses]),
+                                         request, studio_field="studio_id").values_list("pk", flat=True))
     if not statuses:
         return []
 
@@ -224,9 +227,9 @@ def build_churn_research_dataset(
         client_id__in=status_client_ids,
         month__lte=add_months(end_month, 1),
     )
-    status_lookup_qs = scoped_queryset_for_user(
+    status_lookup_qs = scope_queryset(
         status_lookup_qs,
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -243,16 +246,16 @@ def build_churn_research_dataset(
         client_id__in=status_client_ids,
         week_start__range=(week_start(add_months(start_month, -3)), week_start(month_end(end_month))),
     )
-    monthly_metrics = scoped_queryset_for_user(
+    monthly_metrics = scope_queryset(
         monthly_metrics,
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
     )
-    weekly_metrics = scoped_queryset_for_user(
+    weekly_metrics = scope_queryset(
         weekly_metrics,
-        request.user,
+        request,
         site_field="site_id",
         studio_field="studio_id",
         include_null_studio=True,
@@ -323,6 +326,9 @@ def build_churn_research_dataset(
         )
 
         source_purchase = status.source_purchase
+        hidden_source = bool(source_purchase and source_purchase.pk not in visible_sources)
+        if hidden_source:
+            source_purchase = None
         expiration_date = source_purchase.expiration_date if source_purchase else None
         last_visit = lifetime_to_month["last_visit_date"]
         days_to_expiration = (
@@ -360,7 +366,7 @@ def build_churn_research_dataset(
             "target_renewed_next_month": renewed_next_month,
             "membership_days": status.membership_days,
             "previous_membership_days": status.previous_membership_days,
-            "membership_value": decimal_value(status.membership_value) if include_money else None,
+            "membership_value": decimal_value(status.membership_value) if include_money and not hidden_source else None,
             "membership_sale_date": date_value(source_purchase.sale_date if source_purchase else None),
             "membership_activation_date": date_value(source_purchase.activation_date if source_purchase else None),
             "membership_expiration_date": date_value(expiration_date),
