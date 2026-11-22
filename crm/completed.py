@@ -1,6 +1,6 @@
 """Scoped completed-case listing and guarded reopening previews/receipts."""
 from datetime import date,timedelta
-from django.db.models import Q
+from django.db.models import Q,Count
 from rest_framework.exceptions import ValidationError,NotFound
 from .access import has,require,contact_eligible,eligible_assignees
 from .board import board_filters
@@ -33,7 +33,6 @@ def completed_data(request):
     studios=list(_selected_studios(request).select_related('site'))
     rows=_selected_cases(request).filter(status='closed')
     if filters['search']:rows=rows.filter(Q(client__name__icontains=filters['search'])|Q(client__mindbody_id__icontains=filters['search']))
-    if outcome:rows=rows.filter(closure_outcome=outcome)
     if any(bounds.values()):
         from datetime import datetime,time
         scoped=Q(pk__in=[])
@@ -50,11 +49,14 @@ def completed_data(request):
     if filters['ownership']=='mine':rows=rows.filter(assigned_to=request.user)
     elif filters['ownership']=='unassigned':rows=rows.filter(assigned_to__isnull=True)
     if filters['employee']:rows=rows.filter(assigned_to_id=filters['employee'])
+    grouped=dict(rows.values_list('closure_outcome').annotate(total=Count('pk')))
+    outcome_summary={'total':sum(grouped.values()),'outcomes':[{'key':key,'count':grouped.get(key,0)} for key in FollowUpCase.Closure.values]}
+    if outcome:rows=rows.filter(closure_outcome=outcome)
     count=rows.count();offset=(filters['page']-1)*filters['page_size'];ids={s.pk for s in studios}
     cases=list(rows.select_related('client','assigned_to','closed_by','responsible_studio__site').order_by('-closed_at','-pk')[offset:offset+filters['page_size']])
     restricted=_restriction_clients([case.client_id for case in cases])
     results=[{**_case_dto(case,{},ids,case.client_id in restricted),'closed_by':person(case.closed_by),'timezone':str(studio_timezone(case.responsible_studio))} for case in cases]
-    return {'count':count,'page':filters['page'],'page_size':filters['page_size'],'has_next':offset+filters['page_size']<count,'employees':employees,'results':results}
+    return {'outcome_summary':outcome_summary,'count':count,'page':filters['page'],'page_size':filters['page_size'],'has_next':offset+filters['page_size']<count,'employees':employees,'results':results}
 
 
 def reopen_context(request,case):

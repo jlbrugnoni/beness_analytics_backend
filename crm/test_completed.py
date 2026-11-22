@@ -122,3 +122,25 @@ class CompletedTests(WorkflowFixtures,TestCase):
         self.assertEqual(self.post(case,request_id=key).status_code,200)
         self.assertEqual(self.api.get(reverse('crm-reopen-request',args=[case.pk,key])+f'?studio={self.b.pk}').status_code,404)
         self.assertEqual(self.get(ownership='all',employee=str(self.cover.pk)).data['count'],0)
+
+    def test_outcome_summary_ignores_selected_outcome_and_pagination_only(self):
+        first=self.closed()
+        second=self.make_case()
+        work.close_case(actor=self.manager,case_id=second.pk,outcome='not_interested',note='Declined')
+        response=self.get(ownership='all',outcome='not_interested',page=2,page_size=1)
+        summary=response.data['outcome_summary'];counts={row['key']:row['count'] for row in summary['outcomes']}
+        self.assertEqual(response.data['count'],1);self.assertEqual(response.data['results'],[])
+        self.assertEqual(summary['total'],2);self.assertEqual(counts['not_interested'],1);self.assertEqual(counts['followup_completed'],1)
+        self.assertEqual(counts['purchased_renewed'],0);self.assertEqual(sum(counts.values()),2)
+        work.reopen_case(actor=self.manager,case_id=first.pk,contact_date='2026-11-23',note='Continue')
+        self.assertEqual(self.get(ownership='all').data['outcome_summary']['total'],1)
+
+    def test_outcome_summary_respects_employee_search_dates_and_visibility(self):
+        self.closed()
+        for params in [{'employee':str(self.cover.pk)},{'search':'no match'},{'closed_from':'2026-11-22'}]:
+            self.assertEqual(self.get(ownership='all',**params).data['outcome_summary']['total'],0)
+        self.assertEqual(self.get(self.owner).data['outcome_summary']['total'],1)
+        self.assertEqual(self.get(self.cover).data['outcome_summary']['total'],0)
+        self.assertEqual(self.get(ownership='all',studio=self.b.pk).data['outcome_summary']['total'],0)
+        empty=self.get(ownership='all',outcome='purchased_renewed').data
+        self.assertEqual(empty['count'],0);self.assertEqual(empty['outcome_summary']['total'],1)

@@ -213,6 +213,8 @@ Acceptance: repeat/out-of-order/incomplete imports, cross-studio purchase rules 
     Implemented locally and accepted by the owner after successful manual testing:
     [completed cases, scoped history and reopening](COMPLETED_CASES_PHASE_7_2.md).
 7.3 Optional outcome-based grouping after owner confirms its usefulness.
+    Implemented locally and accepted by the owner after successful manual testing:
+    [outcome counts and filtering](OUTCOME_SUMMARY_PHASE_7_3.md).
 Acceptance: coverage, reassignment, history and role-specific visibility.
 
 ## Phase 8 — pilot and release
