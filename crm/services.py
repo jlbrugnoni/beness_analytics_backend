@@ -465,6 +465,13 @@ def _qualifying_purchase(actor, case, purchase_id):
     return _validate_resolution_purchase(case, purchase)
 
 
+def _resolution_reference_day(value):
+    try:
+        return date.fromisoformat(value)
+    except (ValueError,TypeError):
+        raise ValidationError('The opening reference needs review before confirming a purchase.')
+
+
 def _validate_resolution_purchase(case, purchase):
     """Shared validation for explicitly selected evidence and scoped candidate previews."""
     option = purchase.pricing_option
@@ -473,17 +480,19 @@ def _validate_resolution_purchase(case, purchase):
             or (case.primary_reason == 'trial' and purchase.total_amount <= 0)):
         raise ValidationError('This purchase does not satisfy the follow-up objective.')
     snapshot = case.opening_snapshot
+    if not isinstance(snapshot,dict):
+        raise ValidationError('The opening reference needs review before confirming a purchase.')
     membership_reason = case.primary_reason.startswith('not_renewed') or case.primary_reason in ('new_member', 'retained_member', 'reactivated_member')
     if membership_reason:
         start = purchase.activation_date or purchase.sale_date
         expiry = purchase.expiration_date
         previous_expiry = snapshot.get('membership_expiration_date')
         if (not option.track_retention or not expiry or expiry < case.opening_month or (expiry - start).days + 1 < 15
-                or (previous_expiry and expiry <= date.fromisoformat(previous_expiry))
+                or (previous_expiry and expiry <= _resolution_reference_day(previous_expiry))
                 or purchase.pk == snapshot.get('source_membership_purchase_id')):
             raise ValidationError('Renewal follow-up requires a new qualifying membership, not an extra class purchase.')
     baseline = snapshot.get('trial_attendance_date') if case.primary_reason == 'trial' else str(case.opening_month)
-    if not membership_reason and purchase.sale_date < date.fromisoformat(baseline or str(case.opening_month)):
+    if not membership_reason and purchase.sale_date < _resolution_reference_day(baseline or str(case.opening_month)):
         raise ValidationError('This purchase predates the follow-up objective.')
     if case.primary_reason != 'trial' and purchase.pk == snapshot.get('latest_non_trial_purchase_id'):
         raise ValidationError('The purchase already present at opening is not new resolution evidence.')

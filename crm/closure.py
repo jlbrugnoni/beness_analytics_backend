@@ -12,20 +12,16 @@ def closure_right(actor,case,restricted):
     return has(actor,'can_close_own_followup_cases' if case.assigned_to_id==actor.pk else 'can_close_other_followup_cases') and (not restricted or has(actor,'can_close_do_not_contact_cases'))
 
 
-def closure_context(request,case,restricted):
+def closure_context(request,case,restricted,purchases=None):
     allowed=case.status!='closed' and closure_right(request.user,case,restricted)
     outcomes=[value for value in FollowUpCase.Closure.values if value!='do_not_contact' or restricted and ClientContactRestriction.objects.filter(client_id=case.client_id,site_id=case.site_id,removed_at__isnull=True).exists()] if allowed else []
     evidence=[]
     if allowed:
-        purchases=ServicePurchase.objects.filter(client_id=case.client_id,site_id=case.site_id,client__site_id=F('site_id'),pricing_option__site_id=F('site_id'),studio__site_id=F('site_id'),
-            studio_id__in=_selected_studios(request).values('pk')).select_related('pricing_option','studio').order_by('-sale_date','-pk')[:100]
+        purchases=visible_resolution_purchases(request,case) if purchases is None else purchases
         for purchase in purchases:
             try:_validate_resolution_purchase(case,purchase)
             except ValidationError:continue
-            evidence.append({'id':purchase.pk,'service':purchase.pricing_option.name,'date':purchase.sale_date.isoformat(),
-                'studio':purchase.studio.name,'activation_date':purchase.activation_date.isoformat() if purchase.activation_date else None,
-                'expiration_date':purchase.expiration_date.isoformat() if purchase.expiration_date else None,
-                'amount':str(purchase.total_amount) if has(request.user,'can_view_money') else None})
+            evidence.append(resolution_purchase_dto(request,purchase))
     return {'can_close':allowed,'outcomes':outcomes,'purchases':evidence,'candidate_limit':100,'scope_only':True}
 
 
@@ -49,3 +45,16 @@ def require_closure_rights(actor,case):
     require(actor,'can_close_own_followup_cases' if case.assigned_to_id==actor.pk else 'can_close_other_followup_cases')
     if case.status=='restricted_review' or case.closure_outcome=='do_not_contact' or ClientContactRestriction.objects.filter(client_id=case.client_id,site_id=case.site_id,removed_at__isnull=True).exists():
         require(actor,'can_close_do_not_contact_cases')
+
+
+def visible_resolution_purchases(request,case,limit=100):
+    return list(ServicePurchase.objects.filter(client_id=case.client_id,site_id=case.site_id,client__site_id=F('site_id'),
+        pricing_option__site_id=F('site_id'),studio__site_id=F('site_id'),studio_id__in=_selected_studios(request).values('pk'))
+        .select_related('pricing_option','studio').order_by('-sale_date','-pk')[:limit])
+
+
+def resolution_purchase_dto(request,purchase):
+    return {'id':purchase.pk,'service':purchase.pricing_option.name,'date':purchase.sale_date.isoformat(),
+        'studio':purchase.studio.name,'activation_date':purchase.activation_date.isoformat() if purchase.activation_date else None,
+        'expiration_date':purchase.expiration_date.isoformat() if purchase.expiration_date else None,
+        'amount':str(purchase.total_amount) if has(request.user,'can_view_money') else None}

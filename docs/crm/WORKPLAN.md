@@ -192,6 +192,8 @@ Acceptance: frontdesk workflow walkthroughs including no answer and unscheduled 
     Implemented locally and accepted by the owner after successful manual testing:
     [immutable opening/current comparison, scope and review](SITUATION_COMPARISON_PHASE_6_1.md).
 6.2 Suggested manual closure with evidence; distinguish individual payment from renewal.
+    Implemented locally and accepted by the owner after successful manual testing:
+    [resolution evidence, conservative review and validation](RESOLUTION_SUGGESTIONS_PHASE_6_2.md).
 6.3 Reported Mindbody purchases pause contact until reviewed against imported evidence.
 6.4 Post-commit import/correction/rollback refresh, retryability and data freshness.
 Acceptance: repeat/out-of-order/incomplete imports, cross-studio purchase rules and rollback.

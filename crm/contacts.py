@@ -30,9 +30,13 @@ def contact_context(request,case_id):
     from .comparison import comparison_data
     comparison=comparison_data(request,case,summary,row,today)
     plan=_plans([case]).get(case.pk)
-    from .closure import closure_context
-    closure=closure_context(request,case,summary['restriction_active'] or case.status=='restricted_review')
-    return {'case':summary,'comparison':comparison,'closure':closure,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
+    from .closure import closure_context,visible_resolution_purchases
+    from .resolution import resolution_context
+    scanned=visible_resolution_purchases(request,case,limit=101) if case.status!='closed' else []
+    purchases=scanned[:100]
+    closure=closure_context(request,case,summary['restriction_active'] or case.status=='restricted_review',purchases=purchases)
+    resolution=resolution_context(request,case,summary,purchases,closure,today,limited=len(scanned)>100)
+    return {'case':summary,'comparison':comparison,'closure':closure,'resolution':resolution,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
         'owner_eligible':contact_eligible(case.assigned_to,case.responsible_studio) if case.assigned_to_id else None,
         'today':today.isoformat(),'now':timezone.now().isoformat(),'can_view_money':has(request.user,'can_view_money'),
         'can_view_history':has(request.user,'can_view_client_interactions'),
