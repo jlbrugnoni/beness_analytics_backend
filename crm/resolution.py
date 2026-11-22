@@ -37,8 +37,9 @@ def resolution_context(request,case,summary,purchases,closure,today,limited=Fals
         if purchase.quantity<0 or purchase.total_amount<0:issue('conflicting_records',purchase);continue
         if not (purchase.quantity>0 or purchase.quantity==0 and purchase.total_amount>0):issue('non_positive',purchase);continue
         try:_validate_resolution_purchase(case,purchase)
-        except ValidationError:
-            if objective=='membership' and not option.track_retention and purchase.sale_date>=case.opening_month:issue('extra_classes_not_renewal',purchase)
+        except ValidationError as error:
+            if error.get_codes()==['import_evidence_removed']:issue('import_evidence_removed',purchase)
+            elif objective=='membership' and not option.track_retention and purchase.sale_date>=case.opening_month:issue('extra_classes_not_renewal',purchase)
             elif objective=='membership' and option.track_retention and (not expiry or expiry<start or (expiry-start).days+1<15):issue('invalid_dates',purchase)
             else:issue('no_new_evidence',purchase)
             continue
@@ -54,7 +55,7 @@ def resolution_context(request,case,summary,purchases,closure,today,limited=Fals
         chosen=candidates[0];dto=resolution_purchase_dto(request,chosen)
         can_review=closure['can_close'] and 'purchased_renewed' in closure['outcomes'] and any(p['id']==chosen.pk for p in closure['purchases'])
         return {**result,'state':'supported','reason':'qualifying_purchase','evidence':[dto],'can_review_closure':can_review,'suggested_purchase_id':chosen.pk if can_review else None}
-    for reason in ['conflicting_records','invalid_dates','future_start','expired_option','reference_date_not_later']:
+    for reason in ['import_evidence_removed','conflicting_records','invalid_dates','future_start','expired_option','reference_date_not_later']:
         if reason in issues:return {**result,'reason':reason,'evidence':[resolution_purchase_dto(request,issue_records[reason])]}
     if limited:return {**result,'reason':'recent_history_only'}
     reason='extra_classes_not_renewal' if 'extra_classes_not_renewal' in issues else 'future_record' if 'future_record' in issues else 'trial_only' if issues=={'trial_only'} else 'no_new_evidence'

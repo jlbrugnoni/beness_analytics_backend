@@ -266,7 +266,9 @@ class WorkflowTests(WorkflowFixtures,TestCase):
         self.grant(self.owner,'can_view_cross_studio_confirmation')
         result=work.close_case(actor=self.owner,case_id=case.pk,outcome='purchased_renewed',purchase_id=purchase.pk)
         audit=result.audit_entries.filter(event='closed').get()
-        self.assertEqual(audit.after,{'outcome':'purchased_renewed','supported_purchase':True})
+        self.assertEqual(audit.after['outcome'],'purchased_renewed')
+        self.assertTrue(audit.after['supported_purchase'])
+        self.assertIn('signature',audit.after['evidence'])
         self.assertNotIn('amount',str(audit.after));self.assertNotIn('purchase_id',audit.after)
 
     def test_same_client_is_required_for_resolution_evidence(self):

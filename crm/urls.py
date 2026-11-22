@@ -1,7 +1,8 @@
 from django.urls import path
-from .views import purchase_review_view,purchase_review_request_view,case_summary_view,creation_context_view,create_case_view,creation_request_view,assignment_context_view,assignment_view,assignment_request_view,board_view,contact_context_view,contact_history_view,record_contact_view,contact_request_view,close_case_view,close_request_view
+from .views import freshness_view,purchase_review_view,purchase_review_request_view,case_summary_view,creation_context_view,create_case_view,creation_request_view,assignment_context_view,assignment_view,assignment_request_view,board_view,contact_context_view,contact_history_view,record_contact_view,contact_request_view,close_case_view,close_request_view
 
-urlpatterns=[path('cases/<int:case_id>/purchase-review/',purchase_review_view,name='crm-purchase-review'),
+urlpatterns=[path('freshness/',freshness_view,name='crm-freshness'),
+    path('cases/<int:case_id>/purchase-review/',purchase_review_view,name='crm-purchase-review'),
     path('cases/<int:case_id>/purchase-review-requests/<uuid:request_id>/',purchase_review_request_view,name='crm-purchase-review-request'),
     path('cases/<int:case_id>/close/',close_case_view,name='crm-case-close'),
     path('cases/<int:case_id>/close-requests/<uuid:request_id>/',close_request_view,name='crm-close-request'),

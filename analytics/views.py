@@ -1,3 +1,4 @@
+from crm.source import batch_source_changes, note_studios
 from calendar import monthrange
 import csv
 import datetime as datetime_module
@@ -2230,6 +2231,7 @@ def historical_member_ids(site_id, before_month):
     return historical_members
 
 
+@batch_source_changes
 def rebuild_membership_month(site_id, target_month):
     previous_month = add_months(target_month, -1)
     current_members = membership_data_for_month(site_id, target_month)
@@ -2271,6 +2273,7 @@ def rebuild_membership_month(site_id, target_month):
     with transaction.atomic():
         MembershipMonthStatus.objects.filter(site_id=site_id, month=target_month).delete()
         MembershipMonthStatus.objects.bulk_create(rows)
+        note_studios(row.studio_id for row in rows)
     from analytics.client_metrics import rebuild_client_studio_monthly_metrics
 
     rebuild_client_studio_monthly_metrics(site_id, target_month)

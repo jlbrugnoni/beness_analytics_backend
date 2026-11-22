@@ -99,7 +99,8 @@ class FollowUpCase(ValidatedModel):
     purchase_reported_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='reported_purchase_cases')
     closure_outcome = models.CharField(max_length=24, choices=Closure.choices, blank=True, default='')
     closure_note = models.TextField(blank=True)
-    closing_purchase = models.ForeignKey('core_data.ServicePurchase', on_delete=models.PROTECT, null=True, blank=True, related_name='resolved_followup_cases')
+    closing_purchase = models.ForeignKey('core_data.ServicePurchase', on_delete=models.SET_NULL, null=True, blank=True, related_name='resolved_followup_cases')
+    closing_evidence = models.JSONField(default=dict, blank=True)
     closed_at = models.DateTimeField(null=True, blank=True)
     closed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='closed_followup_cases')
     revision = models.PositiveIntegerField(default=1)
@@ -116,10 +117,10 @@ class FollowUpCase(ValidatedModel):
             models.CheckConstraint(check=Q(closure_outcome__in=['','purchased_renewed','followup_completed','not_interested','unable_to_contact','created_by_mistake','do_not_contact']), name='crm_case_outcome_valid'),
             models.CheckConstraint(check=Q(revision__gte=1), name='crm_case_revision_positive'),
             models.CheckConstraint(check=Q(opening_month__day=1), name='crm_case_month_start'),
-            models.CheckConstraint(check=(Q(status='closed', closed_at__isnull=False, closed_by__isnull=False) & ~Q(closure_outcome='')) | (~Q(status='closed') & Q(closed_at__isnull=True, closed_by__isnull=True, closure_outcome='', closure_note='', closing_purchase__isnull=True)), name='crm_case_closure_consistent'),
+            models.CheckConstraint(check=(Q(status='closed', closed_at__isnull=False, closed_by__isnull=False) & ~Q(closure_outcome='')) | (~Q(status='closed') & Q(closed_at__isnull=True, closed_by__isnull=True, closure_outcome='', closure_note='', closing_purchase__isnull=True, closing_evidence={})), name='crm_case_closure_consistent'),
             models.CheckConstraint(check=~Q(status='awaiting_confirmation') | (Q(review_date__isnull=False, purchase_reported_at__isnull=False, purchase_reported_by__isnull=False) & ~Q(purchase_report_note='')), name='crm_case_confirmation_review'),
             models.CheckConstraint(check=Q(status__in=['awaiting_confirmation', 'restricted_review']) | Q(review_date__isnull=True), name='crm_case_review_state'),
-            models.CheckConstraint(check=~Q(status='closed') | ~Q(closure_note='') | Q(closure_outcome='purchased_renewed', closing_purchase__isnull=False), name='crm_case_closure_explanation'),
+            models.CheckConstraint(check=~Q(status='closed') | ~Q(closure_note='') | (Q(closure_outcome='purchased_renewed') & (Q(closing_purchase__isnull=False) | ~Q(closing_evidence={}))), name='crm_case_closure_explanation'),
         ]
         indexes = [models.Index(fields=['responsible_studio', 'status', 'assigned_to'], name='crm_case_studio_owner'), models.Index(fields=['status', 'review_date'], name='crm_case_review_due')]
 
@@ -133,8 +134,9 @@ class FollowUpCase(ValidatedModel):
             errors['opening_snapshot'] = 'Opening snapshot must be an object.'
         if self.status == self.Status.AWAITING_CONFIRMATION and not self.purchase_report_note.strip():
             errors['purchase_report_note'] = 'Describe the reported purchase.'
-        if self.status == self.Status.CLOSED and not self.closure_note.strip() and not (self.closure_outcome == self.Closure.PURCHASED and self.closing_purchase_id):
+        if self.status == self.Status.CLOSED and not self.closure_note.strip() and not (self.closure_outcome == self.Closure.PURCHASED and (self.closing_purchase_id or self.closing_evidence)):
             errors['closure_note'] = 'Explain why the case is closed.'
+        if not isinstance(self.closing_evidence,dict):errors['closing_evidence']='Closing evidence must be an object.'
         purchase = relation(self, 'closing_purchase')
         if purchase:
             if purchase.client_id != self.client_id or purchase.site_id != self.site_id:
@@ -400,3 +402,10 @@ class ContactRestrictionAssertion(ValidatedModel):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
             raise ValidationError('Restriction assertions are append-only.')
         return super().save(*args, **kwargs)
+
+
+class SourceState(models.Model):
+    """Committed source-data revision per studio; no client or monetary data."""
+    studio=models.OneToOneField('core_data.Studio',on_delete=models.CASCADE,primary_key=True,related_name='crm_source_state')
+    revision=models.PositiveBigIntegerField(default=0)
+    changed_at=models.DateTimeField(default=timezone.now)

@@ -200,6 +200,8 @@ Acceptance: frontdesk workflow walkthroughs including no answer and unscheduled 
 Before 6.4: owner requested a simpler everyday interface. Implemented locally and
 accepted: [UI simplification checkpoint](FOLLOWUP_UI_SIMPLIFICATION.md).
 6.4 Post-commit import/correction/rollback refresh, retryability and data freshness.
+    Implemented locally and accepted by the owner on 2026-11-22:
+    [transactional source freshness, draft preservation and closure evidence](DATA_FRESHNESS_PHASE_6_4.md).
 Acceptance: repeat/out-of-order/incomplete imports, cross-studio purchase rules and rollback.
 
 ## Phase 7 — manager oversight and completed cases

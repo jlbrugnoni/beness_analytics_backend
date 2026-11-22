@@ -345,12 +345,13 @@ class MonthlyClientOverviewTests(TestCase):
         self.assertEqual(row['selected_month']['service_purchase_rows'],0)
         self.assertNotIn(other_studio.pk,row['studio_ids'])
 
-    def test_snapshot_disagreement_is_reported_without_silently_rewriting_it(self):
+    def test_snapshot_disagreement_uses_current_scoped_coverage_without_rewriting_history(self):
         client=self.make_client()
         source=self.purchase(client,date(2026,10,1),option=self.member,expiration_date=date(2026,10,31))
         MembershipMonthStatus.objects.create(site=self.site,studio=self.a,client=client,month=date(2026,10,1),status='not_renewed',source_purchase=source)
         row=self.rows()[client.pk]
-        self.assertEqual(row['membership_status'],'not_renewed')
+        self.assertEqual(row['membership_status'],'new')
+        self.assertEqual(MembershipMonthStatus.objects.get(client=client).status,'not_renewed')
         self.assertEqual(row['membership']['scoped_coverage_days'],31)
         self.assertIn('snapshot_membership_may_need_refresh',row['evidence_warnings'])
         self.assertTrue(row['is_provisional'])

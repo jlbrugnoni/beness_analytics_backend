@@ -139,7 +139,12 @@ def board_view(request):
     from .board import board_data
     require(request.user,'can_view_followup_cases')
     validate_requested_scope(request)
-    response=Response(board_data(request))
+    from .freshness import freshness
+    initial=freshness(request)
+    data=board_data(request)
+    initial['needs_refresh']=initial['version']!=freshness(request)['version']
+    data['freshness']=initial
+    response=Response(data)
     response['Cache-Control']='private, no-store'
     return response
 
@@ -266,4 +271,13 @@ def purchase_review_request_view(request,case_id,request_id):
     receipt=review_receipt(request,case,request_id)
     response=Response({'state':'reviewed','case_id':case_id,'can_open':True,'replayed':True} if receipt else {'state':'unconfirmed'},status=200 if receipt else 202)
     response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def freshness_view(request):
+    from .freshness import freshness
+    validate_requested_scope(request)
+    response=Response(freshness(request));response['Cache-Control']='private, no-store'
     return response

@@ -246,7 +246,7 @@ def _finish(case):
     case.updated_at = timezone.now()
     case.full_clean()
     fields = ('responsible_studio_id','assigned_to_id','status','review_date','purchase_report_note',
-        'purchase_reported_at','purchase_reported_by_id','closure_outcome','closure_note','closing_purchase_id',
+        'purchase_reported_at','purchase_reported_by_id','closure_outcome','closure_note','closing_purchase_id','closing_evidence',
         'closed_at','closed_by_id','revision','updated_at')
     if FollowUpCase.objects.filter(pk=case.pk,revision=previous).update(**{field:getattr(case,field) for field in fields}) != 1:
         raise Conflict()
@@ -522,6 +522,8 @@ def _validate_resolution_purchase(case, purchase):
         raise ValidationError('This purchase predates the follow-up objective.')
     if case.primary_reason != 'trial' and purchase.pk == snapshot.get('latest_non_trial_purchase_id'):
         raise ValidationError('The purchase already present at opening is not new resolution evidence.')
+    if purchase.first_seen_import_id and not purchase.last_seen_import_id:
+        raise ValidationError('The latest import supporting this purchase was removed; review the source before confirming.',code='import_evidence_removed')
     return purchase
 
 
@@ -542,7 +544,9 @@ def _close(actor, case, outcome, note='', purchase_id=None):
     _cancel(actor, case, 'Case closed; remaining outreach cancelled.')
     case.status='closed'; case.review_date=None; case.closure_outcome=outcome; case.closure_note=explanation
     case.closed_at=timezone.now(); case.closed_by=actor; case.closing_purchase=purchase
-    _event(actor, case, 'closed', note=explanation, after={'outcome': outcome, 'supported_purchase': bool(purchase)})
+    from .evidence import capture_evidence
+    case.closing_evidence=capture_evidence(purchase) if purchase else {}
+    _event(actor, case, 'closed', note=explanation, after={'outcome': outcome, 'supported_purchase': bool(purchase), 'evidence':case.closing_evidence})
 
 
 @operation
@@ -561,7 +565,7 @@ def reopen_case(*, actor, case_id, contact_date, contact_time=None, note, assign
     if FollowUpCase.objects.filter(client_id=case.client_id, site_id=case.site_id).exclude(status='closed').exclude(pk=case.pk).exists():
         raise Conflict('Another active follow-up already exists for this client and site.')
     explanation = _note(note)
-    before = {'outcome': case.closure_outcome, 'closed_at': case.closed_at.isoformat(), 'assigned_to_id': case.assigned_to_id}
+    before = {'outcome': case.closure_outcome, 'closed_at': case.closed_at.isoformat(), 'assigned_to_id': case.assigned_to_id,'closing_evidence':case.closing_evidence}
     if assigned_to_id is _UNCHANGED:
         if case.assigned_to_id:
             _recipient(case.assigned_to_id, case.responsible_studio)
@@ -573,7 +577,7 @@ def reopen_case(*, actor, case_id, contact_date, contact_time=None, note, assign
         case.assigned_to = _creation_recipient(actor, case.responsible_studio, assigned_to_id)
     else:
         case.assigned_to = _recipient(assigned_to_id, case.responsible_studio)
-    case.status='open'; case.closed_at=None; case.closed_by=None; case.closure_outcome=''; case.closure_note=''; case.closing_purchase=None
+    case.status='open'; case.closed_at=None; case.closed_by=None; case.closure_outcome=''; case.closure_note=''; case.closing_purchase=None; case.closing_evidence={}
     _plan(actor, case, contact_date, contact_time, explanation)
     _event(actor, case, 'reopened', note=explanation, before=before, after={'status': 'open', 'assigned_to_id': case.assigned_to_id})
     return _finish(case)

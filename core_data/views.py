@@ -1,3 +1,4 @@
+from crm.source import batch_source_changes
 import json
 from datetime import date, timedelta
 
@@ -367,7 +368,21 @@ class RoomViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-class ClientViewSet(viewsets.ModelViewSet):
+class CRMSourceWriteMixin:
+    @batch_source_changes
+    def perform_create(self,serializer):
+        return super().perform_create(serializer)
+
+    @batch_source_changes
+    def perform_update(self,serializer):
+        return super().perform_update(serializer)
+
+    @batch_source_changes
+    def perform_destroy(self,instance):
+        return super().perform_destroy(instance)
+
+
+class ClientViewSet(CRMSourceWriteMixin,viewsets.ModelViewSet):
     read_capabilities_any = ("can_view_client_profiles", "can_upload_data")
     serializer_class = ClientSerializer
     permission_classes = [IsAuthenticated, CapabilityPermission]
@@ -397,7 +412,7 @@ class ServiceCategoryViewSet(viewsets.ModelViewSet):
         return scoped_queryset_for_user(ServiceCategory.objects.select_related("site").all(), self.request.user)
 
 
-class PricingOptionViewSet(viewsets.ModelViewSet):
+class PricingOptionViewSet(CRMSourceWriteMixin,viewsets.ModelViewSet):
     serializer_class = PricingOptionSerializer
     permission_classes = [IsAuthenticated, CapabilityPermission]
     write_capability = "can_edit_data"
@@ -1258,6 +1273,7 @@ class ReportImportViewSet(viewsets.ModelViewSet):
         })
 
     @action(detail=True, methods=["post"], url_path="rollback")
+    @batch_source_changes
     def rollback(self, request, pk=None):
         if not settings.ENABLE_ANALYTICS_RESET:
             return Response(

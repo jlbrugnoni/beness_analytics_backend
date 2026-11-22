@@ -1,3 +1,4 @@
+from crm.source import batch_source_changes, note_studios
 import hashlib
 import json
 from collections import defaultdict
@@ -54,6 +55,7 @@ def _studios_for_rows(site_id, rows, present_visits):
     return studio_ids
 
 
+@batch_source_changes
 def reconstruct_attendance_history(*, site_id=None, apply=False):
     imports = (
         ReportImport.objects.filter(
@@ -154,6 +156,7 @@ def reconstruct_attendance_history(*, site_id=None, apply=False):
                     import_reactivated += len(reactivated_ids)
                     simulated_active_ids.update(reactivated_ids)
                     if apply:
+                        note_studios(AttendanceVisit.objects.filter(id__in=reactivated_ids).values_list("visit_studio_id",flat=True))
                         AttendanceVisit.objects.filter(id__in=reactivated_ids).update(
                             is_active=True,
                             removed_seen_import=None,
@@ -181,6 +184,7 @@ def reconstruct_attendance_history(*, site_id=None, apply=False):
                     import_removed += len(remove_ids)
                     simulated_active_ids.difference_update(remove_ids)
                     if apply:
+                        note_studios(AttendanceVisit.objects.filter(id__in=remove_ids).values_list("visit_studio_id",flat=True))
                         AttendanceVisit.objects.filter(id__in=remove_ids).update(
                             is_active=False,
                             removed_seen_import=report_import,
@@ -230,6 +234,7 @@ def reconstruct_attendance_history(*, site_id=None, apply=False):
     }
 
 
+@batch_source_changes
 def restore_reconstructed_attendance(*, site_id, date_from=None, date_to=None, apply=False):
     queryset = AttendanceVisit.objects.filter(
         site_id=site_id,
@@ -256,6 +261,7 @@ def restore_reconstructed_attendance(*, site_id, date_from=None, date_to=None, a
 
     count = queryset.count()
     if apply and count:
+        note_studios(queryset.values_list("visit_studio_id",flat=True))
         queryset.update(
             is_active=True,
             removed_seen_import=None,

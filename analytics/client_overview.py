@@ -349,6 +349,13 @@ def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attend
         warnings.append('snapshot_previous_month_differs_from_scoped_purchase_coverage')
     if snapshot and status == 'not_renewed' and days >= 15:
         warnings.append('snapshot_membership_may_need_refresh')
+    if snapshot and any(code in warnings for code in ['inconsistent_membership_snapshot_source',
+            'snapshot_membership_differs_from_scoped_purchase_coverage','snapshot_previous_month_differs_from_scoped_purchase_coverage','snapshot_membership_may_need_refresh']):
+        historical = days >= 15 and previous_days < 15 and has_earlier_member_month(purchases, previous)
+        status = membership_transition(days >= 15, previous_days >= 15, historical) if days >= 15 or previous_days >= 15 else None
+        status_source = 'scoped_purchase_coverage'
+        sources = covering_memberships(purchases, month if days >= 15 else previous)
+        snapshot_source = sources[-1] if sources else None
     if 0 < days < 15:
         warnings.append('tracked_coverage_below_monthly_member_threshold')
     if any(v['pricing_option_id'] is None for v in actual):
