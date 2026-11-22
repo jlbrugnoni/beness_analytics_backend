@@ -36,7 +36,9 @@ def contact_context(request,case_id):
     purchases=scanned[:100]
     closure=closure_context(request,case,summary['restriction_active'] or case.status=='restricted_review',purchases=purchases)
     resolution=resolution_context(request,case,summary,purchases,closure,today,limited=len(scanned)>100)
-    return {'case':summary,'comparison':comparison,'closure':closure,'resolution':resolution,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
+    from .purchase_review import review_context
+    review=review_context(request,case,summary,today)
+    return {'purchase_review':review,'case':summary,'comparison':comparison,'closure':closure,'resolution':resolution,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
         'owner_eligible':contact_eligible(case.assigned_to,case.responsible_studio) if case.assigned_to_id else None,
         'today':today.isoformat(),'now':timezone.now().isoformat(),'can_view_money':has(request.user,'can_view_money'),
         'can_view_history':has(request.user,'can_view_client_interactions'),

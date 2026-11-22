@@ -234,3 +234,36 @@ def close_request_view(request,case_id,request_id):
     response=Response({'state':'closed','case_id':case_id,'can_open':True,'replayed':True} if receipt else {'state':'unconfirmed'},status=200 if receipt else 202)
     response['Cache-Control']='private, no-store'
     return response
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def purchase_review_view(request,case_id):
+    from .contacts import selected_case
+    from .serializers import PurchaseReviewSerializer
+    from .purchase_review import review_receipt
+    from .services import review_reported_purchase,Conflict
+    validate_requested_scope(request);case=selected_case(request,case_id)
+    serializer=PurchaseReviewSerializer(data=request.data);serializer.is_valid(raise_exception=True)
+    payload=dict(serializer.validated_data);key=payload.pop('request_id')
+    try:
+        receipt=review_receipt(request,case,key,payload);replayed=receipt is not None
+        if receipt is None:
+            saved=review_reported_purchase(request_id=key,actor=request.user,case_id=case_id,**payload)
+            replayed=getattr(saved,'_crm_replayed',False)
+        response=Response({'state':'reviewed','case_id':case_id,'can_open':True,'replayed':replayed})
+    except Conflict as error:response=Response({'code':error.get_codes(),'detail':str(error.detail)},status=409)
+    response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def purchase_review_request_view(request,case_id,request_id):
+    from .contacts import selected_case
+    from .purchase_review import review_receipt
+    validate_requested_scope(request);case=selected_case(request,case_id)
+    receipt=review_receipt(request,case,request_id)
+    response=Response({'state':'reviewed','case_id':case_id,'can_open':True,'replayed':True} if receipt else {'state':'unconfirmed'},status=200 if receipt else 202)
+    response['Cache-Control']='private, no-store'
+    return response

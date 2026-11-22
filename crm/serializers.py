@@ -117,3 +117,26 @@ class CaseCloseSerializer(serializers.Serializer):
         if data['outcome']=='purchased_renewed' and data['purchase_id'] is None:raise serializers.ValidationError({'purchase_id':'Select imported purchase evidence.'})
         if data['outcome']!='purchased_renewed' and (not data['note'].strip() or data['purchase_id'] is not None):raise serializers.ValidationError('Explain the closure and omit purchase evidence for this outcome.')
         return data
+
+
+class PurchaseReviewSerializer(serializers.Serializer):
+    request_id=serializers.UUIDField()
+    expected_revision=serializers.IntegerField(min_value=1,max_value=2**63-1)
+    action=serializers.ChoiceField(choices=['postpone','resume'])
+    note=serializers.CharField(max_length=10000)
+    review_date=serializers.DateField(required=False,allow_null=True,default=None)
+    contact_date=serializers.DateField(required=False,allow_null=True,default=None)
+    contact_time=serializers.TimeField(required=False,allow_null=True,default=None)
+
+    def to_internal_value(self,data):
+        if not isinstance(data,Mapping):raise serializers.ValidationError('Provide a review object.')
+        unknown=set(data)-set(self.fields)
+        if unknown:raise serializers.ValidationError({key:'This field is not accepted.' for key in sorted(unknown)})
+        return super().to_internal_value(data)
+
+    def validate(self,data):
+        if data['action']=='postpone' and (data['review_date'] is None or data['contact_date'] is not None or data['contact_time'] is not None):
+            raise serializers.ValidationError('Select only the new review date when postponing.')
+        if data['action']=='resume' and (data['contact_date'] is None or data['review_date'] is not None):
+            raise serializers.ValidationError('Select the next contact date when resuming.')
+        return data

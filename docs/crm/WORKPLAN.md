@@ -195,6 +195,10 @@ Acceptance: frontdesk workflow walkthroughs including no answer and unscheduled 
     Implemented locally and accepted by the owner after successful manual testing:
     [resolution evidence, conservative review and validation](RESOLUTION_SUGGESTIONS_PHASE_6_2.md).
 6.3 Reported Mindbody purchases pause contact until reviewed against imported evidence.
+    Implemented locally and accepted by the owner with the simplified interface:
+    [reported-purchase review, explicit next steps and validation](PURCHASE_REVIEW_PHASE_6_3.md).
+Before 6.4: owner requested a simpler everyday interface. Implemented locally and
+accepted: [UI simplification checkpoint](FOLLOWUP_UI_SIMPLIFICATION.md).
 6.4 Post-commit import/correction/rollback refresh, retryability and data freshness.
 Acceptance: repeat/out-of-order/incomplete imports, cross-studio purchase rules and rollback.
 

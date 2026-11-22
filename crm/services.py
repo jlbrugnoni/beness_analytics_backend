@@ -71,7 +71,7 @@ def _authorize_replay(actor, receipt, kwargs):
         'record_contact': 'can_contact_clients', 'reopen_case': 'can_reopen_followup_cases',
         'set_do_not_contact': 'can_contact_clients', 'remove_do_not_contact': 'can_remove_do_not_contact',
     }
-    if action not in set(required) | {'schedule_contact','reschedule_review','resume_outreach','report_purchase','close_case'}:
+    if action not in set(required) | {'schedule_contact','reschedule_review','resume_outreach','report_purchase','close_case','review_reported_purchase'}:
         raise PermissionDenied('No replay policy is defined for this action.')
     if action in required:
         require(actor, required[action])
@@ -81,7 +81,7 @@ def _authorize_replay(actor, receipt, kwargs):
         result = visible_cases(actor).filter(pk=receipt.case_id).first()
         if not result:
             raise NotFound('Follow-up case not found.')
-        if action in ('schedule_contact', 'reschedule_review', 'resume_outreach', 'report_purchase'):
+        if action in ('schedule_contact', 'reschedule_review', 'resume_outreach', 'report_purchase', 'review_reported_purchase'):
             _schedule_right(actor, result, kwargs.get('change_note', kwargs.get('note', '')))
         if action == 'record_contact' and result.assigned_to_id != actor.pk:
             require(actor, 'can_record_other_case_interactions')
@@ -446,6 +446,32 @@ def resume_outreach(*, actor, case_id, contact_date, contact_time=None, note, ex
     before = case.status; case.status='open'; case.review_date=None
     _plan(actor, case, contact_date, contact_time, explanation)
     _event(actor, case, 'outreach_resumed', note=explanation, before={'status': before}, after={'status': 'open'})
+    return _finish(case)
+
+
+@operation
+def review_reported_purchase(*, actor, case_id, action, note, review_date=None, contact_date=None, contact_time=None, expected_revision=None):
+    """An explicit internal review decision, never an actual client interaction."""
+    case=_lock_case(actor,case_id,expected_revision)
+    _schedule_right(actor,case,note)
+    if case.status!='awaiting_confirmation' or _blocked(case):
+        raise ValidationError('Only unrestricted purchase-confirmation cases can use this review action.')
+    explanation=_note(note)
+    if action=='postpone':
+        if contact_date is not None or contact_time is not None:raise ValidationError('Postponing requires only a review date.')
+        day=_day(review_date,'review_date')
+        if day<local_date(case.responsible_studio):raise ValidationError({'review_date':'Choose today or a later review date.'})
+        before=case.review_date
+        case.review_date=day
+        _event(actor,case,'review_changed',note=explanation,before={'review_date':str(before)},after={'review_date':str(day)})
+    elif action=='resume':
+        if review_date is not None:raise ValidationError('Resuming requires a next contact date.')
+        day=_day(contact_date)
+        if day<local_date(case.responsible_studio):raise ValidationError({'contact_date':'Choose today or a later contact date.'})
+        case.status='open';case.review_date=None
+        _plan(actor,case,day,contact_time,explanation)
+        _event(actor,case,'outreach_resumed',note=explanation,before={'status':'awaiting_confirmation'},after={'status':'open'})
+    else:raise ValidationError({'action':'Select postpone or resume.'})
     return _finish(case)
 
 
