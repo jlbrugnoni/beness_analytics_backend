@@ -207,6 +207,8 @@ Acceptance: repeat/out-of-order/incomplete imports, cross-studio purchase rules 
 ## Phase 7 — manager oversight and completed cases
 
 7.1 Counts and studio/employee filters for permitted managerial scope.
+    Implemented locally and accepted by the owner after successful manual testing:
+    [operational summary, employee scope and verification](OPERATIONAL_OVERVIEW_PHASE_7_1.md).
 7.2 Completed-case history, outcomes and authorized reopening.
 7.3 Optional outcome-based grouping after owner confirms its usefulness.
 Acceptance: coverage, reassignment, history and role-specific visibility.

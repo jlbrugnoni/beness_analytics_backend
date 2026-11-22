@@ -195,3 +195,49 @@ class BoardTests(WorkflowFixtures,TestCase):
         self.assertTrue(all(q['sql'].lstrip().upper().startswith('SELECT') for q in large.captured_queries))
         response=self.all_board();self.assertEqual(response['Cache-Control'],'private, no-store')
         self.api.force_authenticate(self.manager);self.assertEqual(self.api.post(reverse('crm-board'),{}).status_code,405)
+
+    def test_operational_summary_matches_current_owner_search_and_studio_filters(self):
+        overdue=self.make('2026-11-20',name='Overview target overdue');today=self.make(name='Overview target today')
+        unassigned=self.make(owner=None,name='Overview target unassigned');other=self.make(studio=self.b,owner=None,name='Other studio')
+        data=self.all_board(studio=self.a.pk,search='Overview target').data
+        self.assertEqual(data['summary'],{'overdue':1,'today':2,'needs_review':0,'unassigned':1,'scope':'current_filters'})
+        own=self.board(self.owner,studio=self.a.pk,search='Overview target').data
+        self.assertEqual(own['summary']['today'],1);self.assertEqual(own['summary']['unassigned'],0)
+        self.assertEqual(self.all_board(studio=self.b.pk).data['summary']['unassigned'],1)
+
+    def test_employee_filter_requires_other_case_visibility_and_all_ownership(self):
+        self.make()
+        self.assertEqual(self.board(self.owner,ownership='all',employee=str(self.owner.pk)).status_code,403)
+        self.assertEqual(self.board(employee=str(self.owner.pk)).status_code,400)
+        for raw in ['-1','0','abc','9223372036854775808']:
+            self.assertEqual(self.all_board(employee=raw).status_code,400)
+        self.assertEqual(self.all_board(employee='1&employee=2').status_code,400)
+
+    def test_employee_choices_are_visible_case_owners_not_global_users(self):
+        case=self.make();self.make(owner=None);unused=self.user('unused-contact',READ,[self.a])
+        data=self.all_board(studio=self.a.pk).data
+        self.assertEqual([user['id'] for user in data['employees']],[self.owner.pk])
+        filtered=self.all_board(employee=str(self.owner.pk),studio=self.a.pk)
+        self.assertEqual(self.ids(filtered),[case.pk]);self.assertEqual(filtered.data['active_total'],1)
+        self.assertEqual(filtered.data['summary']['unassigned'],0)
+        # Missing or hidden employees both yield an empty scoped result without
+        # validating their global existence or exposing their names.
+        hidden=self.user('hidden-owner',READ,[self.hidden])
+        for user_id in [hidden.pk,unused.pk,999999]:
+            response=self.all_board(employee=str(user_id),studio=self.a.pk)
+            self.assertEqual(response.status_code,200);self.assertEqual(response.data['active_total'],0)
+            self.assertNotIn(hidden.email,str(response.data))
+
+    def test_inactive_former_owners_remain_filterable_for_existing_work(self):
+        case=self.make();self.owner.is_active=False;self.owner.save(update_fields=['is_active'])
+        data=self.all_board().data
+        self.assertEqual(data['employees'][0]['id'],self.owner.pk);self.assertFalse(data['employees'][0]['active'])
+        self.assertEqual(self.ids(self.all_board(employee=str(self.owner.pk))),[case.pk])
+
+    def test_employee_filter_keeps_summary_and_pagination_consistent(self):
+        cases=[self.make() for _ in range(4)];self.make(owner=None)
+        before=(FollowUpCase.objects.count(),FollowUpActivity.objects.count(),FollowUpAuditEntry.objects.count(),WorkflowReceipt.objects.count())
+        response=self.all_board(employee=str(self.owner.pk),page_size='2',page='2')
+        self.assertEqual(response.status_code,200,response.data);self.assertEqual(response.data['active_total'],4);self.assertEqual(response.data['count'],4)
+        self.assertEqual(len(response.data['results']),2);self.assertEqual(response.data['summary']['today'],4)
+        self.assertEqual(before,(FollowUpCase.objects.count(),FollowUpActivity.objects.count(),FollowUpAuditEntry.objects.count(),WorkflowReceipt.objects.count()))

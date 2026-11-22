@@ -11,7 +11,7 @@ from .services import studio_timezone
 
 COLUMNS=('overdue','today','upcoming','awaiting_confirmation')
 OWNERSHIPS=('mine','unassigned','all')
-PARAMETERS={'site','studio','ownership','column','search','page','page_size'}
+PARAMETERS={'site','studio','ownership','column','search','page','page_size','employee'}
 
 
 def _number(params,name,default,maximum):
@@ -32,10 +32,14 @@ def board_filters(request):
     if ownership not in OWNERSHIPS:raise ValidationError({'ownership':'Select mine, unassigned or all.'})
     if column not in (*COLUMNS,'needs_review'):raise ValidationError({'column':'Select a board column or needs_review.'})
     if ownership=='all':require(request.user,'can_view_other_cases')
+    employee=params.get('employee','')
+    if employee:
+        if ownership!='all':raise ValidationError({'employee':'Employee filtering requires All cases.'})
+        if not employee.isascii() or not employee.isdigit() or len(employee)>19 or not 1<=int(employee)<2**63:raise ValidationError({'employee':'Select a valid employee.'})
     search=params.get('search','').strip()
     if len(search)>200:raise ValidationError({'search':'Use at most 200 characters.'})
     return {'ownership':ownership,'column':column,'search':search,
-        'page':_number(params,'page',1,1000000),'page_size':_number(params,'page_size',25,100)}
+        'employee':int(employee) if employee else None,'page':_number(params,'page',1,1000000),'page_size':_number(params,'page_size',25,100)}
 
 
 def _queues(request,studios,now):
@@ -69,11 +73,20 @@ def board_data(request):
     filters=board_filters(request);now=timezone.now()
     studios=list(_selected_studios(request).select_related('site').order_by('site_id','name','pk'))
     rows,clocks=_queues(request,studios,now)
+    if filters['search']:rows=rows.filter(Q(client__name__icontains=filters['search'])|Q(client__mindbody_id__icontains=filters['search']))
+    employees=[]
+    can_all=filters['ownership']=='all' or has(request.user,'can_view_other_cases')
+    if can_all and filters['ownership']=='all':
+        # Filter choices describe existing visible work, including ineligible former
+        # owners. They are not the eligible-assignee list and grant no authority.
+        from core_data.models import CustomUser
+        employees=[{'id':user.pk,'name':' '.join(filter(None,[user.first_name,user.last_name])) or user.username or user.email,
+            'active':user.is_active} for user in CustomUser.objects.filter(pk__in=rows.exclude(assigned_to__isnull=True).values('assigned_to_id')).order_by('first_name','last_name','pk')]
     if filters['ownership']=='mine':rows=rows.filter(assigned_to=request.user)
     elif filters['ownership']=='unassigned':rows=rows.filter(assigned_to__isnull=True)
-    if filters['search']:rows=rows.filter(Q(client__name__icontains=filters['search'])|Q(client__mindbody_id__icontains=filters['search']))
+    if filters['employee']:rows=rows.filter(assigned_to_id=filters['employee'])
     review=Q(_queue='needs_review') | Q(_queue='awaiting_confirmation',review_date__lte=F('_local_today'))
-    counts=rows.aggregate(total=Count('pk'),**{key:Count('pk',filter=Q(_queue=key)) for key in COLUMNS},
+    counts=rows.aggregate(total=Count('pk'),unassigned=Count('pk',filter=Q(assigned_to__isnull=True)),**{key:Count('pk',filter=Q(_queue=key)) for key in COLUMNS},
         needs_review=Count('pk',filter=review),paused=Count('pk',filter=Q(_contact_restricted=True)|Q(status='restricted_review')),
         missing_plan=Count('pk',filter=Q(_queue='needs_review',_contact_restricted=False,status='open')),
         awaiting_due=Count('pk',filter=Q(_queue='awaiting_confirmation',review_date__lte=F('_local_today'))))
@@ -94,8 +107,9 @@ def board_data(request):
             'next_action_date':due.isoformat() if due else None,
             'timing':('overdue' if due<case._local_today else 'today' if due==case._local_today else 'upcoming') if due else 'unscheduled'})
         results.append(dto)
-    return {'computed_at':now.isoformat(),'filters':filters,'ownership_options':['mine','unassigned']+(['all'] if has(request.user,'can_view_other_cases') else []),
+    return {'computed_at':now.isoformat(),'filters':filters,'ownership_options':['mine','unassigned']+(['all'] if can_all else []),
         'scope':{'studios':clocks,'includes_inaccessible_studios':False},
+        'employees':employees,'summary':{'overdue':counts['overdue'],'today':counts['today'],'needs_review':counts['needs_review'],'unassigned':counts['unassigned'],'scope':'current_filters'},
         'active_total':counts['total'],'columns':[{'key':key,'count':counts[key]} for key in COLUMNS],
         'needs_review':{'count':counts['needs_review'],'paused_count':counts['paused'],'missing_plan_count':counts['missing_plan'],'awaiting_due_count':counts['awaiting_due']},
         'count':count,'page':filters['page'],'page_size':filters['page_size'],
