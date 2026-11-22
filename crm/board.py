@@ -95,6 +95,8 @@ def board_data(request):
     cases=list(selected.select_related('assigned_to','responsible_studio','client').order_by(
         F('_action_date').asc(nulls_last=True),F('_planned_time').asc(nulls_last=True),'client__name','pk')[offset:offset+filters['page_size']])
     plans=_plans(cases);context_studios={studio.pk for studio in studios}
+    from .replies import board_pending
+    pending=board_pending(request,cases,context_studios)
     results=[]
     for case in cases:
         dto=_case_dto(case,plans,context_studios,case._contact_restricted)
@@ -102,7 +104,7 @@ def board_data(request):
         missing=case.status=='open' and case._planned_date is None
         due=case._action_date
         reason='contact_restricted' if case._contact_restricted else 'restricted_review' if paused else 'missing_plan' if missing else 'confirmation_due' if case._queue=='awaiting_confirmation' and due<=case._local_today else None
-        dto.update(site_id=case.site_id,queue={'column':case._queue,'contact_paused':paused,
+        dto.update(pending_reply=pending.get(case.pk),site_id=case.site_id,queue={'column':case._queue,'contact_paused':paused,
             'needs_review':reason is not None,'review_reason':reason,
             'next_action_date':due.isoformat() if due else None,
             'timing':('overdue' if due<case._local_today else 'today' if due==case._local_today else 'upcoming') if due else 'unscheduled'})

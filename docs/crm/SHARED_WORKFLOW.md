@@ -1,7 +1,8 @@
 # Optional per-studio shared follow-up workflow
 
-Implemented locally on feature/client-follow-up; awaiting owner acceptance. No
-commit, push or production migration. User requested retaining assignments for later.
+Accepted by the owner on 2026-11-22 as part of the completed correction checkpoint.
+Implemented on feature/client-follow-up. Local commits only; no push or production
+migration. User requested retaining assignments for later.
 
 ## Behavior
 

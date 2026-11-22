@@ -60,6 +60,10 @@ def _fingerprint(function, kwargs):
             return value.isoformat()
         return value
     payload = {key: encode(value) for key, value in bound.arguments.items() if key!='preview_token' or value is not None}
+    # Preserve receipts created before reply scheduling added these optional fields.
+    if function.__name__ == 'resolve_contact_reply' and payload.get('next_step') != 'schedule':
+        for field in ('contact_date','contact_time'):
+            if payload.get(field) is None:payload.pop(field,None)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -88,6 +92,8 @@ def _authorize_replay(actor, receipt, kwargs):
             require(actor, 'can_record_other_case_interactions')
         if action == 'resolve_contact_reply':
             _reply_activity(actor, result, kwargs['activity_id'])
+            if kwargs.get('next_step') in ('schedule','await_confirmation'):
+                _schedule_right(actor,result,kwargs.get('change_note',''))
         if action == 'close_case':
             require(actor, closure_capability(actor,result))
             if result.closure_outcome == 'do_not_contact' or _blocked(result):
@@ -741,7 +747,7 @@ def _reply_activity(actor, case, activity_id):
 
 @operation
 def resolve_contact_reply(*, actor, case_id, activity_id, outcome, response_notes='', change_note='',
-                          next_step='preserve', review_date=None, purchase_note='', expected_revision=None):
+                          next_step='preserve', review_date=None, purchase_note='', contact_date=None, contact_time=None, expected_revision=None):
     require(actor, 'can_contact_clients')
     case = _lock_case(actor, case_id, expected_revision)
     activity = _reply_activity(actor, case, activity_id)
@@ -753,8 +759,8 @@ def resolve_contact_reply(*, actor, case_id, activity_id, outcome, response_note
         raise Conflict('This interaction has already been completed.')
     if outcome not in FollowUpActivity.Outcome.values or outcome == 'awaiting_reply':
         raise ValidationError('Choose a final interaction outcome.')
-    if next_step not in ('preserve','await_confirmation','restrict'):
-        raise ValidationError('Preserve the existing plan or record a purchase/opt-out.')
+    if next_step not in ('preserve','schedule','await_confirmation','restrict'):
+        raise ValidationError('Keep or schedule the next interaction, or record a purchase/opt-out.')
     if outcome == 'do_not_contact' and next_step != 'restrict':
         raise ValidationError('A request to stop outreach must set the site-wide restriction.')
     if next_step == 'restrict' and outcome != 'do_not_contact':
@@ -765,11 +771,16 @@ def resolve_contact_reply(*, actor, case_id, activity_id, outcome, response_note
         raise ValidationError('A reported purchase must await confirmation.')
     if case.status == 'closed' and next_step != 'preserve':
         raise ValidationError('Reopen the case before changing its work.')
+    if next_step != 'schedule' and (contact_date is not None or contact_time is not None):
+        raise ValidationError('Contact dates require the schedule next step.')
     notes = _note(response_notes, required=outcome in ('other','do_not_contact'))
     resolution = ContactReplyResolution.objects.create(activity=activity,outcome=outcome,response_notes=notes,completed_by=actor,completed_at=timezone.now())
     _event(actor,case,'reply_completed',activity=activity,studio=activity.studio,
            after={'resolution_id':resolution.pk,'outcome':outcome},note=notes)
-    if next_step == 'await_confirmation':
+    if next_step == 'schedule':
+        _schedule_right(actor,case,change_note)
+        _plan(actor,case,contact_date,contact_time,_note(change_note,required=False))
+    elif next_step == 'await_confirmation':
         _schedule_right(actor,case,change_note)
         _await(actor,case,review_date,purchase_note)
     elif next_step == 'restrict':

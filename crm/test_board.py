@@ -190,7 +190,7 @@ class BoardTests(WorkflowFixtures,TestCase):
         models=(FollowUpCase,FollowUpActivity,FollowUpAuditEntry,ClientContactRestriction,WorkflowReceipt,ContactRestrictionAssertion)
         before=[m.objects.count() for m in models]
         with CaptureQueriesContext(connection) as large:board_data(request)
-        self.assertEqual(len(small),len(large));self.assertLess(len(large),35)
+        self.assertEqual(len(small),len(large));self.assertLess(len(large),37)  # Two fresh permission queries gate private reply metadata.
         self.assertEqual(before,[m.objects.count() for m in models])
         self.assertTrue(all(q['sql'].lstrip().upper().startswith('SELECT') for q in large.captured_queries))
         response=self.all_board();self.assertEqual(response['Cache-Control'],'private, no-store')

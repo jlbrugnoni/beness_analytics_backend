@@ -1,6 +1,6 @@
 # Client overview and follow-up module — agreed work plan
 
-Updated 2026-11-18. Branch in both repositories: `feature/client-follow-up`.
+Updated 2026-11-22. Branch in both repositories: `feature/client-follow-up`.
 
 ## Working agreement
 
@@ -42,8 +42,12 @@ are approved. One active case per client/site with a responsible studio is propo
 confirm the cross-studio privacy/ownership behavior in Phase 0.
 
 Board: Overdue, Today, Upcoming, Awaiting purchase confirmation. Column placement
-comes from next activity and case lifecycle. My cases + eligible unassigned cases
-are frontdesk defaults; additional studio-wide visibility requires permission.
+comes from next activity and case lifecycle. Accepted corrections add per-studio
+Shared mode for V1, retaining assignment mode for later use. Studio/site grants
+and independent view/contact/close permissions still apply. Cards load on scroll.
+Outgoing WhatsApp/email/SMS messages can await reply without a new date; response
+completion keeps the existing next interaction by default, with optional authorized
+rescheduling. Original messages and separately recorded responses remain auditable.
 
 ## Preparation checkpoint — isolated environment (accepted)
 
@@ -217,15 +221,22 @@ Acceptance: repeat/out-of-order/incomplete imports, cross-studio purchase rules 
     [outcome counts and filtering](OUTCOME_SUMMARY_PHASE_7_3.md).
 Acceptance: coverage, reassignment, history and role-specific visibility.
 
-## Correction checkpoint — Clients page before Phase 8
+## Correction checkpoint before Phase 8 — accepted
 
-Owner requested studio-selection, scrolling, labels, table and nonrenewal-summary
-corrections. Implemented locally; awaiting owner acceptance:
-[Clients page corrections and review](CLIENTS_PAGE_CORRECTION.md).
+Owner accepted the complete correction step on 2026-11-22 after successful manual
+testing, including the final response scheduling option. The accepted scope covers
+Clients filters/categories/scrolling and current profiles, client case/interaction
+history, trial conversion display, reversible per-studio Shared mode, automatic
+board card loading, and awaiting-reply messages with optional next-contact scheduling.
+
+- [Clients corrections, interaction extensions and validation](CLIENTS_PAGE_CORRECTION.md)
+- [Shared workflow, settings and verification](SHARED_WORKFLOW.md)
+
+The backend foundation was committed as `501a0ca`; the remaining accepted correction
+work is being recorded in matching feature-branch milestone commits. Unrelated
+finance changes, private QA data and exports are excluded. No push, main merge,
+production migration or deployment is authorized by this acceptance.
 Phase 8 has not started.
-
-Owner approved optional per-studio Shared mode before the pilot. Implemented locally;
-awaiting acceptance: [shared workflow, settings and verification](SHARED_WORKFLOW.md).
 
 ## Phase 8 — pilot and release
 
@@ -236,10 +247,13 @@ awaiting acceptance: [shared workflow, settings and verification](SHARED_WORKFLO
 
 Each numbered subphase has its own owner acceptance/start gate, not only each phase.
 
-### Pre-Phase-8 correction: awaiting-reply messages
+### Proposed next start gate: Phase 8.1
 
-Backend foundation implemented, awaiting acceptance: immutable sent messages plus
-append-only reply completions; existing shared/assignment and studio permissions;
-no additional review date. See `CLIENTS_PAGE_CORRECTION.md` for the model, tests
-and local migration details. The response API and visible form/card controls are
-the next reviewable step; Phase 8 has not started.
+Review the integrated access/action matrix against the accepted feature branches,
+using isolated local databases and a clean checkout when needed to exclude unrelated
+uncommitted finance work. Cover single/multiple-studio users; shared and assignment
+modes; client profiles, histories and money visibility; creation/contact/response/
+scheduling/closure/reopening; and attempts to access unauthorized studios or actions.
+Run existing analytics and finance regressions against the release candidate.
+Produce a concise Spanish acceptance checklist with concrete expected results.
+Report any remaining issues before proceeding. Await explicit approval to start 8.1.

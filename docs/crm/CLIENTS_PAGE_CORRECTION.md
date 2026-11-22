@@ -1,8 +1,10 @@
 # Clients page correction checkpoint
 
-Implemented locally on feature/client-follow-up; awaiting owner acceptance.
-This is the owner's requested correction step before Phase 8, which remains unstarted.
-No commit, push, migration, new permissions or production writes.
+Accepted by the owner on 2026-11-22 after successful manual testing, including
+optional scheduling when recording a response. This correction checkpoint is
+complete; Phase 8 remains unstarted. Local feature-branch commits only, no push or
+production writes. The detailed sections below record the implementation and review
+sequence; this acceptance supersedes their earlier pending-review status.
 
 ## Corrections
 
@@ -13,7 +15,7 @@ No commit, push, migration, new permissions or production writes.
   dataset or freshness polling starts until one is selected. Existing automatic
   selection for a single assigned studio remains. Choices stay permission-scoped.
 - Desktop table height is unrestricted, leaving one vertical scroll area in the
-  page shell. Columns wrap to fit; current follow-up is immediately before Details.
+  page shell. Columns wrap to fit; current follow-up is the last column; client names open details.
   Tablets/mobile below 1200px use existing client cards rather than cramped columns.
 - A single ordinary header replaces Selected month / Latest imported information
   group headers and their sticky/transparent layers. Date headers read Last visit
@@ -128,7 +130,7 @@ screen inspection was performed, per the owner's standing instruction.
 
 ## Current-month groups, active-case emphasis and full client follow-up history
 
-Owner refinements implemented locally; awaiting acceptance. Clients now opens on
+Owner refinements implemented locally and accepted. Clients now opens on
 Memberships for the current calendar month. Its only groups are Memberships, Bonus
 and Trials; All clients is available through Detailed directory. Clear filters keeps
 the selected group. Old all-group URLs normalize to Memberships. Main category
@@ -184,7 +186,7 @@ Awaiting confirmation info and Restricted review warning. No permissions changed
 All 98 frontend tests, changed-file lint and whitespace checks passed. No screen
 inspection was performed. These refinements remain uncommitted for owner review.
 
-## Follow-up board: automatic card loading (awaiting acceptance)
+## Follow-up board: automatic card loading (accepted)
 
 Active and review queues now append 12 cards at a time as the bottom of each
 column approaches the visible area. Previously loaded cards remain in place;
@@ -212,7 +214,7 @@ Manual acceptance checks:
    should remain. Also try the narrow layout and the review queue.
 5. Completed cases should continue to use their existing table pagination.
 
-## Awaiting-reply interactions: backend foundation (awaiting acceptance)
+## Awaiting-reply interactions: backend foundation (accepted)
 
 Outgoing WhatsApp, email and SMS interactions can now have the original outcome
 `awaiting_reply`. No review date, deadline or automatic timeout is introduced.
@@ -255,3 +257,88 @@ the response API/form, pending badge on cards, and the prominent pending-message
 section inside the case dialog. User acceptance checks for that step will cover
 sending a pending message, shift handover, response completion and no-response
 completion without entering a new date. Phase 8 remains pending.
+
+## Awaiting-reply controls and API (accepted)
+
+The interaction form offers Awaiting reply / Esperando respuesta only for outgoing
+WhatsApp, email and SMS. It preserves the existing next action and hides the next
+step/date fields for that outcome. A pending-message panel above the contact
+actions shows the original message, author, channel and timestamp. Each eligible
+message has a Record response action. Ordinary completions need no date; reported
+purchases still use the existing internal purchase-review workflow, and opt-outs
+retain the site-wide restriction behavior.
+
+Cards show an amber badge (including the pending count when greater than one)
+and the latest sender/channel/time. Only interaction-history viewers receive
+these details, and both board and dialog restrict them to authorized, selected
+historical studios. Badge reads use batch queries for the current board page.
+The bounded-query regression allows two additional fixed permission queries for
+history access; its equal-query-count check across small and large queues remains.
+
+POST `cases/<case_id>/replies/` validates the selected original activity, uses the
+transactional completion service, and returns an actor-scoped acknowledgement.
+GET `cases/<case_id>/reply-requests/<request_id>/` confirms only that actor's
+committed request. The form retains uncertain request IDs and payloads in
+actor/case-scoped session storage, prevents competing workflow submissions, and
+can recover or replay the original save safely. History displays the original
+message and its separately authored/timestamped completion, including in profiles.
+
+Validation: 511 backend regression tests passed (16 PostgreSQL-only skips),
+313 CRM tests passed on disposable PostgreSQL, 113 frontend tests passed, targeted
+lint and diff checks passed. Local API checks exercised sending, pending-card
+metadata, colleague completion, no-response completion, recovery/replay, and
+history. Follow-up and client-profile routes compiled with HTTP 200. No screen
+inspection was performed.
+
+Local synthetic review client: `CRM-QA-AWAITING-REPLY-1`, name
+`CRM QA — Awaiting reply`, Studio 20 (Estepona). A WhatsApp message recorded by
+the QA frontdesk remains pending; a completed synthetic email demonstrates
+history. The private Spanish test guide is
+`.local-crm/AWAITING_REPLY_REVIEW_ES.txt`. No production updates or pushes.
+
+The approved backend foundation was saved locally as commit `501a0ca`; these
+new API and interface changes remain awaiting acceptance before their milestone
+commit. Phase 8 remains pending.
+
+### Response completion: optional next interaction scheduling
+
+The response form now defaults to **Keep existing next interaction**. For users
+with current scheduling permission, it also offers **Schedule next interaction**,
+showing a date and optional studio-local time, initially populated from the
+existing plan. Purchase-review and opt-out outcomes retain their dedicated flows.
+Coverage users without scheduling permission can still complete a response while
+preserving the plan. Closed, paused and restricted cases cannot gain outbound
+plans through this action.
+
+The response and plan change commit in one transaction, update the existing
+planned activity, and retain its scheduling audit trail. Invalid dates, permission
+failures and concurrent changes leave the message pending. Retrying the original
+request cannot create a duplicate plan or completion. Optional scheduling fields
+are excluded from non-scheduling fingerprints when null, preserving receipts and
+session recovery payloads created before this change.
+
+Validation: 320 CRM tests completed on SQLite (16 PostgreSQL-only skips), all
+320 passed on disposable PostgreSQL, and all 116 frontend tests passed. Targeted
+lint, diff checks, local route compilation and local HTTP tests passed. The HTTP
+checks used the separate synthetic `CRM-QA-REPLY-SCHEDULE-1` client to verify both
+explicit rescheduling and preservation of the resulting date/time by default.
+No new migration, production updates, pushes or screen inspection.
+
+Review: open an awaiting-reply message, record a response without changing Next
+step, and confirm its next interaction date/time stays unchanged. Repeat with
+Schedule next interaction, choose another date and optional time, save, and
+confirm the updated date in both the case and its board card.
+
+
+## Final correction checkpoint acceptance — 2026-11-22
+
+Owner confirmed the final response scheduling change worked and requested closing
+the correction checkpoint. All corrections described here are accepted. The final
+change passed 320 CRM tests on SQLite (16 PostgreSQL-only skips), all 320 CRM tests
+on disposable PostgreSQL, 116 frontend tests, targeted lint and diff checks, and
+local HTTP verification of preserving/rescheduling the next interaction. No screen
+inspection was performed. Only documentation changed after these checks.
+
+Record the accepted code and documentation in local `feature/client-follow-up`
+commits in both repositories; exclude unrelated finance changes, exports, snapshots,
+credentials, logs and QA fixtures. Phase 8.1 requires its separate start approval.

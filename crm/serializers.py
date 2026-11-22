@@ -169,3 +169,35 @@ class StudioWorkflowSerializer(serializers.Serializer):
         unknown=set(data)-set(self.fields)
         if unknown:raise serializers.ValidationError({key:'This field is not accepted.' for key in sorted(unknown)})
         return super().to_internal_value(data)
+
+
+class ContactReplySerializer(serializers.Serializer):
+    request_id=serializers.UUIDField()
+    expected_revision=serializers.IntegerField(min_value=1,max_value=2**63-1)
+    activity_id=serializers.IntegerField(min_value=1,max_value=2**63-1)
+    outcome=serializers.ChoiceField(choices=['contacted','no_answer','interested','not_interested','already_bought','wrong_contact','do_not_contact','other'])
+    response_notes=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+    change_note=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+    next_step=serializers.ChoiceField(choices=['preserve','schedule','await_confirmation','restrict'],default='preserve')
+    contact_date=serializers.DateField(required=False,allow_null=True,default=None)
+    contact_time=serializers.TimeField(required=False,allow_null=True,default=None)
+    review_date=serializers.DateField(required=False,allow_null=True,default=None)
+    purchase_note=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+
+    def to_internal_value(self,data):
+        if not isinstance(data,Mapping):raise serializers.ValidationError('Provide a response object.')
+        unknown=set(data)-set(self.fields)
+        if unknown:raise serializers.ValidationError({key:'This field is not accepted.' for key in sorted(unknown)})
+        return super().to_internal_value(data)
+
+    def validate(self,data):
+        if data['next_step']=='schedule' and data['contact_date'] is None:
+            raise serializers.ValidationError({'contact_date':'Choose the next interaction date.'})
+        if data['next_step']!='schedule' and (data['contact_date'] is not None or data['contact_time'] is not None):
+            raise serializers.ValidationError('Contact dates require the schedule next step.')
+        if data['outcome'] in ['other','do_not_contact'] and not data['response_notes'].strip():
+            raise serializers.ValidationError({'response_notes':'Explain this outcome.'})
+        return data
+
+    def service_payload(self):
+        return {key:value for key,value in self.validated_data.items() if key!='request_id'}

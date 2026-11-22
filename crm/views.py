@@ -369,3 +369,36 @@ def workflow_change_view(request,studio_id):
         response=Response({'code':'storage_busy','detail':'The setting is busy. Reload and retry.'},status=409)
     response['Cache-Control']='private, no-store'
     return response
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def contact_reply_view(request,case_id):
+    from .contacts import selected_case
+    from .replies import scoped_reply,reply_receipt,reply_ack
+    from .serializers import ContactReplySerializer
+    from .services import resolve_contact_reply,Conflict
+    require(request.user,'can_contact_clients');require(request.user,'can_view_client_interactions')
+    validate_requested_scope(request)
+    serializer=ContactReplySerializer(data=request.data);serializer.is_valid(raise_exception=True)
+    key=serializer.validated_data['request_id'];payload=serializer.service_payload()
+    try:
+        case=selected_case(request,case_id);scoped_reply(request,case,payload['activity_id'])
+        saved=resolve_contact_reply(request_id=key,actor=request.user,case_id=case_id,**payload)
+        receipt=reply_receipt(request,case_id,key,payload)
+        result=reply_ack(request,receipt);result['replayed']=getattr(saved,'_crm_replayed',False)
+        response=Response(result)
+    except Conflict as error:response=Response({'code':error.get_codes(),'detail':str(error.detail)},status=409)
+    response['Cache-Control']='private, no-store';return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def contact_reply_request_view(request,case_id,request_id):
+    from .replies import reply_receipt,reply_ack
+    validate_requested_scope(request)
+    receipt=reply_receipt(request,case_id,request_id)
+    result=reply_ack(request,receipt) if receipt else {'state':'unconfirmed'}
+    if receipt:result['replayed']=True
+    response=Response(result,status=200 if receipt else 202)
+    response['Cache-Control']='private, no-store';return response

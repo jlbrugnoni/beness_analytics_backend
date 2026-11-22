@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import workflow_settings_view,workflow_change_view,client_history_view,completed_view,reopen_view,reopen_request_view,freshness_view,purchase_review_view,purchase_review_request_view,case_summary_view,creation_context_view,create_case_view,creation_request_view,assignment_context_view,assignment_view,assignment_request_view,board_view,contact_context_view,contact_history_view,record_contact_view,contact_request_view,close_case_view,close_request_view
+from .views import contact_reply_view,contact_reply_request_view,workflow_settings_view,workflow_change_view,client_history_view,completed_view,reopen_view,reopen_request_view,freshness_view,purchase_review_view,purchase_review_request_view,case_summary_view,creation_context_view,create_case_view,creation_request_view,assignment_context_view,assignment_view,assignment_request_view,board_view,contact_context_view,contact_history_view,record_contact_view,contact_request_view,close_case_view,close_request_view
 
 urlpatterns=[path('workflow-settings/',workflow_settings_view,name='crm-workflow-settings'),
     path('workflow-settings/<int:studio_id>/',workflow_change_view,name='crm-workflow-change'),
@@ -16,6 +16,8 @@ urlpatterns=[path('workflow-settings/',workflow_settings_view,name='crm-workflow
     path('cases/<int:case_id>/history/',contact_history_view,name='crm-contact-history'),
     path('cases/<int:case_id>/contacts/',record_contact_view,name='crm-contact-record'),
     path('cases/<int:case_id>/contact-requests/<uuid:request_id>/',contact_request_view,name='crm-contact-request'),
+    path('cases/<int:case_id>/replies/',contact_reply_view,name='crm-contact-reply'),
+    path('cases/<int:case_id>/reply-requests/<uuid:request_id>/',contact_reply_request_view,name='crm-contact-reply-request'),
     path('board/',board_view,name='crm-board'),
     path('cases/<int:case_id>/assignment-context/',assignment_context_view,name='crm-assignment-context'),
     path('cases/<int:case_id>/assignment/',assignment_view,name='crm-assignment'),
