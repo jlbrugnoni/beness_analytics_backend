@@ -281,3 +281,54 @@ def freshness_view(request):
     validate_requested_scope(request)
     response=Response(freshness(request));response['Cache-Control']='private, no-store'
     return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def completed_view(request):
+    from .completed import completed_data
+    validate_requested_scope(request)
+    from .freshness import freshness
+    initial=freshness(request);data=completed_data(request)
+    initial['needs_refresh']=initial['version']!=freshness(request)['version'];data['freshness']=initial
+    response=Response(data);response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def reopen_view(request,case_id):
+    from .completed import reopen_receipt,reopen_ack
+    from .contacts import selected_case
+    from .serializers import CaseReopenSerializer
+    from .services import reopen_case,Conflict
+    validate_requested_scope(request);require(request.user,'can_reopen_followup_cases')
+    serializer=CaseReopenSerializer(data=request.data);serializer.is_valid(raise_exception=True)
+    payload=dict(serializer.validated_data);key=payload.pop('request_id')
+    try:
+        receipt=reopen_receipt(request,case_id,key)
+        replayed=receipt is not None
+        if receipt:
+            from .services import _fingerprint
+            if receipt.fingerprint!=_fingerprint(reopen_case.__wrapped__,{'actor':request.user,'case_id':case_id,**payload}):
+                raise Conflict('This request identifier belongs to different reopening input.')
+        else:
+            selected_case(request,case_id)
+            saved=reopen_case(request_id=key,actor=request.user,case_id=case_id,**payload)
+            replayed=getattr(saved,'_crm_replayed',False)
+            receipt=reopen_receipt(request,case_id,key)
+        result=reopen_ack(request,receipt);result['replayed']=replayed
+        response=Response(result)
+    except Conflict as error:response=Response({'code':error.get_codes(),'detail':str(error.detail)},status=409)
+    response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def reopen_request_view(request,case_id,request_id):
+    from .completed import reopen_receipt,reopen_ack
+    validate_requested_scope(request);receipt=reopen_receipt(request,case_id,request_id)
+    response=Response({**reopen_ack(request,receipt),'replayed':True} if receipt else {'state':'unconfirmed'},status=200 if receipt else 202)
+    response['Cache-Control']='private, no-store'
+    return response

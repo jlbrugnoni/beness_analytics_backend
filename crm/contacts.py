@@ -40,9 +40,10 @@ def contact_context(request,case_id):
     resolution=resolution_context(request,case,summary,purchases,closure,today,limited=len(scanned)>100)
     from .purchase_review import review_context
     review=review_context(request,case,summary,today)
+    from .completed import reopen_context
     from .evidence import evidence_state
     initial['needs_refresh']=initial['version']!=freshness(request)['version']
-    return {'freshness':initial,'closure_evidence':evidence_state(request,case),'purchase_review':review,'case':summary,'comparison':comparison,'closure':closure,'resolution':resolution,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
+    return {'reopening':reopen_context(request,case),'completion':{'closed_at':summary['closed_at'],'closed_by':person(case.closed_by) if case.closed_by_id else None,'note':case.closure_note if has(request.user,'can_view_client_interactions') else None},'freshness':initial,'closure_evidence':evidence_state(request,case),'purchase_review':review,'case':summary,'comparison':comparison,'closure':closure,'resolution':resolution,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
         'owner_eligible':contact_eligible(case.assigned_to,case.responsible_studio) if case.assigned_to_id else None,
         'today':today.isoformat(),'now':timezone.now().isoformat(),'can_view_money':has(request.user,'can_view_money'),
         'can_view_history':has(request.user,'can_view_client_interactions'),

@@ -140,3 +140,18 @@ class PurchaseReviewSerializer(serializers.Serializer):
         if data['action']=='resume' and (data['contact_date'] is None or data['review_date'] is not None):
             raise serializers.ValidationError('Select the next contact date when resuming.')
         return data
+
+
+class CaseReopenSerializer(serializers.Serializer):
+    request_id=serializers.UUIDField()
+    expected_revision=serializers.IntegerField(min_value=1,max_value=2**63-1)
+    contact_date=serializers.DateField()
+    contact_time=serializers.TimeField(required=False,allow_null=True,default=None)
+    note=serializers.CharField(max_length=10000,allow_blank=False)
+    assigned_to_id=serializers.IntegerField(required=False,allow_null=True,min_value=1,max_value=2**63-1)
+
+    def to_internal_value(self,data):
+        if not isinstance(data,Mapping):raise serializers.ValidationError('Provide a reopening object.')
+        unknown=set(data)-set(self.fields)
+        if unknown:raise serializers.ValidationError({key:'This field is not accepted.' for key in sorted(unknown)})
+        return super().to_internal_value(data)
