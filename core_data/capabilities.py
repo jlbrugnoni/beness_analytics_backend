@@ -45,6 +45,7 @@ CRM_CAPABILITIES = (
     'can_close_do_not_contact_cases',
     'can_remove_do_not_contact',
     'can_view_cross_studio_confirmation',
+    'can_manage_followup_settings',
 )
 
 FEATURE_CAPABILITIES = CLIENT_CAPABILITIES + DASHBOARD_CAPABILITIES + CRM_CAPABILITIES

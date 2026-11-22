@@ -96,6 +96,7 @@ class GroupAccessProfile(models.Model):
     can_close_do_not_contact_cases = models.BooleanField(default=False)
     can_remove_do_not_contact = models.BooleanField(default=False)
     can_view_cross_studio_confirmation = models.BooleanField(default=False)
+    can_manage_followup_settings = models.BooleanField(default=False)
 
     def __str__(self):
         return f"Access profile for {self.group.name}"
@@ -160,6 +161,7 @@ class UserAccessProfile(models.Model):
     can_close_do_not_contact_cases = models.BooleanField(default=False)
     can_remove_do_not_contact = models.BooleanField(default=False)
     can_view_cross_studio_confirmation = models.BooleanField(default=False)
+    can_manage_followup_settings = models.BooleanField(default=False)
 
     def __str__(self):
         return f"Access profile for {self.user.email}"

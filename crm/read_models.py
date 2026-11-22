@@ -1,10 +1,10 @@
 """Explicit read DTOs. Never serialize CRM model instances/snapshots directly."""
-from django.db.models import F, Q
+from django.db.models import F, Q,Exists,OuterRef
 from rest_framework.exceptions import NotFound
 
 from core_data.access import authorized_studios
 from .access import has, visible_cases
-from .models import ClientContactRestriction, FollowUpActivity, FollowUpCase
+from .models import ClientContactRestriction, FollowUpActivity, FollowUpCase,StudioFollowUpWorkflow
 
 
 def _selected_studios(request):
@@ -13,7 +13,7 @@ def _selected_studios(request):
 
 
 def _selected_cases(request):
-    return visible_cases(request.user).filter(responsible_studio_id__in=_selected_studios(request).values('pk'))
+    return visible_cases(request.user).filter(responsible_studio_id__in=_selected_studios(request).values('pk')).annotate(_shared_mode=Exists(StudioFollowUpWorkflow.objects.filter(studio_id=OuterRef('responsible_studio_id'),shared_mode=True)))
 
 
 def _plans(cases):
@@ -33,9 +33,12 @@ def _case_dto(case,plans,context_studios,restricted):
     snapshot=case.opening_snapshot if isinstance(case.opening_snapshot,dict) else {}
     origin=snapshot.get('origin_studio_id')
     context_available=type(origin) is int and origin in context_studios
-    owner=case.assigned_to
+    from .workflow import is_shared
+    if hasattr(case,'_shared_mode'):case.responsible_studio._crm_shared_mode=case._shared_mode
+    shared=is_shared(case.responsible_studio)
+    owner=case.assigned_to if not shared else None
     plan=plans.get(case.pk) if case.status=='open' else None
-    return {'id':case.pk,'revision':case.revision,'status':case.status,
+    return {'id':case.pk,'revision':case.revision,'status':case.status,'shared_mode':shared,
         'client':{'id':case.client_id,'name':case.client.name,'mindbody_id':case.client.mindbody_id},
         'responsible_studio':{'id':case.responsible_studio_id,'name':case.responsible_studio.name},
         'assigned_to':{'id':owner.pk,'name':(' '.join(filter(None,[owner.first_name,owner.last_name])) or owner.username or owner.email)} if owner else None,

@@ -1,7 +1,10 @@
 from django.urls import path
-from .views import completed_view,reopen_view,reopen_request_view,freshness_view,purchase_review_view,purchase_review_request_view,case_summary_view,creation_context_view,create_case_view,creation_request_view,assignment_context_view,assignment_view,assignment_request_view,board_view,contact_context_view,contact_history_view,record_contact_view,contact_request_view,close_case_view,close_request_view
+from .views import workflow_settings_view,workflow_change_view,client_history_view,completed_view,reopen_view,reopen_request_view,freshness_view,purchase_review_view,purchase_review_request_view,case_summary_view,creation_context_view,create_case_view,creation_request_view,assignment_context_view,assignment_view,assignment_request_view,board_view,contact_context_view,contact_history_view,record_contact_view,contact_request_view,close_case_view,close_request_view
 
-urlpatterns=[path('completed/',completed_view,name='crm-completed'),
+urlpatterns=[path('workflow-settings/',workflow_settings_view,name='crm-workflow-settings'),
+    path('workflow-settings/<int:studio_id>/',workflow_change_view,name='crm-workflow-change'),
+    path('clients/<int:client_id>/history/',client_history_view,name='crm-client-history'),
+    path('completed/',completed_view,name='crm-completed'),
     path('cases/<int:case_id>/reopen/',reopen_view,name='crm-reopen'),
     path('cases/<int:case_id>/reopen-requests/<uuid:request_id>/',reopen_request_view,name='crm-reopen-request'),
     path('freshness/',freshness_view,name='crm-freshness'),

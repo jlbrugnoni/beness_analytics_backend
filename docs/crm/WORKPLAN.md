@@ -217,6 +217,16 @@ Acceptance: repeat/out-of-order/incomplete imports, cross-studio purchase rules 
     [outcome counts and filtering](OUTCOME_SUMMARY_PHASE_7_3.md).
 Acceptance: coverage, reassignment, history and role-specific visibility.
 
+## Correction checkpoint — Clients page before Phase 8
+
+Owner requested studio-selection, scrolling, labels, table and nonrenewal-summary
+corrections. Implemented locally; awaiting owner acceptance:
+[Clients page corrections and review](CLIENTS_PAGE_CORRECTION.md).
+Phase 8 has not started.
+
+Owner approved optional per-studio Shared mode before the pilot. Implemented locally;
+awaiting acceptance: [shared workflow, settings and verification](SHARED_WORKFLOW.md).
+
 ## Phase 8 — pilot and release
 
 8.1 Integrated access/action matrix and existing analytics/finance regressions.
@@ -225,3 +235,11 @@ Acceptance: coverage, reassignment, history and role-specific visibility.
 8.4 Frontdesk/manager guides; explicit approval before main merge/push/deployment.
 
 Each numbered subphase has its own owner acceptance/start gate, not only each phase.
+
+### Pre-Phase-8 correction: awaiting-reply messages
+
+Backend foundation implemented, awaiting acceptance: immutable sent messages plus
+append-only reply completions; existing shared/assignment and studio permissions;
+no additional review date. See `CLIENTS_PAGE_CORRECTION.md` for the model, tests
+and local migration details. The response API and visible form/card controls are
+the next reviewable step; Phase 8 has not started.

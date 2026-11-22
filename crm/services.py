@@ -23,7 +23,7 @@ from analytics.client_overview import build_monthly_clients
 from core_data.models import Client, CustomUser, ServicePurchase
 from core_data.request_scope import scoped_clients
 from .access import contact_eligible, has, identifier, require, studio_for, visible_cases
-from .models import ClientContactRestriction, FollowUpActivity, FollowUpAuditEntry, FollowUpCase, WorkflowReceipt, ContactRestrictionAssertion
+from .models import ClientContactRestriction, FollowUpActivity, FollowUpAuditEntry, FollowUpCase, WorkflowReceipt, ContactRestrictionAssertion, ContactReplyResolution
 
 
 class Conflict(APIException):
@@ -64,11 +64,12 @@ def _fingerprint(function, kwargs):
 
 
 def _authorize_replay(actor, receipt, kwargs):
+    from .workflow import is_shared,closure_capability
     action = receipt.action
     required = {
         'create_case': 'can_create_followup_cases', 'claim_case': 'can_claim_followup_cases',
         'assign_case': 'can_assign_followup_cases', 'transfer_case': 'can_transfer_followup_cases',
-        'record_contact': 'can_contact_clients', 'reopen_case': 'can_reopen_followup_cases',
+        'resolve_contact_reply': 'can_contact_clients', 'record_contact': 'can_contact_clients', 'reopen_case': 'can_reopen_followup_cases',
         'set_do_not_contact': 'can_contact_clients', 'remove_do_not_contact': 'can_remove_do_not_contact',
     }
     if action not in set(required) | {'schedule_contact','reschedule_review','resume_outreach','report_purchase','close_case','review_reported_purchase'}:
@@ -83,10 +84,12 @@ def _authorize_replay(actor, receipt, kwargs):
             raise NotFound('Follow-up case not found.')
         if action in ('schedule_contact', 'reschedule_review', 'resume_outreach', 'report_purchase', 'review_reported_purchase'):
             _schedule_right(actor, result, kwargs.get('change_note', kwargs.get('note', '')))
-        if action == 'record_contact' and result.assigned_to_id != actor.pk:
+        if action in ('record_contact','resolve_contact_reply') and result.assigned_to_id != actor.pk and not is_shared(result.responsible_studio):
             require(actor, 'can_record_other_case_interactions')
+        if action == 'resolve_contact_reply':
+            _reply_activity(actor, result, kwargs['activity_id'])
         if action == 'close_case':
-            require(actor, 'can_close_own_followup_cases' if result.assigned_to_id == actor.pk else 'can_close_other_followup_cases')
+            require(actor, closure_capability(actor,result))
             if result.closure_outcome == 'do_not_contact' or _blocked(result):
                 require(actor, 'can_close_do_not_contact_cases')
     else:
@@ -115,6 +118,8 @@ def operation(function):
         try:
             with transaction.atomic():
                 kwargs['actor'] = CustomUser.objects.get(pk=actor.pk, is_active=True)
+                from .workflow import lock_workflow_studios
+                lock_workflow_studios(kwargs)
                 digest = _fingerprint(function, kwargs)
                 try:
                     with transaction.atomic():
@@ -218,7 +223,8 @@ def _active(case):
 
 
 def _schedule_right(actor, case, note):
-    if case.assigned_to_id == actor.pk and has(actor, 'can_contact_clients'):
+    from .workflow import is_shared
+    if (is_shared(case.responsible_studio) or case.assigned_to_id == actor.pk) and has(actor, 'can_contact_clients'):
         return
     require(actor, 'can_manage_other_case_activities')
     _note(note, 'change_note')
@@ -298,6 +304,8 @@ def _creation_recipient(actor, studio, assigned_to_id):
 def create_case(*, actor, client_id, studio_id, opening_month, contact_date, contact_time=None, assigned_to_id=None, note='', preview_token=None):
     require(actor, 'can_create_followup_cases')
     studio = studio_for(actor, studio_id)
+    from .workflow import is_shared
+    if is_shared(studio) and assigned_to_id is not None:raise ValidationError('Individual assignments are inactive in shared mode.')
     month = _day(opening_month, 'opening_month')
     if month.day != 1 or month > local_date(studio).replace(day=1):
         raise ValidationError({'opening_month': 'Select a current or past reference month, using its first day.'})
@@ -345,6 +353,8 @@ def create_case(*, actor, client_id, studio_id, opening_month, contact_date, con
 def claim_case(*, actor, case_id, expected_revision=None):
     require(actor, 'can_claim_followup_cases')
     case = _lock_case(actor, case_id, expected_revision); _active(case)
+    from .workflow import is_shared
+    if is_shared(case.responsible_studio):raise ValidationError('Individual assignments are inactive in shared mode.')
     if case.assigned_to_id is not None:
         raise Conflict('Only an unassigned case can be claimed.')
     case.assigned_to = _recipient(actor.pk, case.responsible_studio)
@@ -364,6 +374,8 @@ def _sync_owner(case):
 def assign_case(*, actor, case_id, assigned_to_id=None, note='', expected_revision=None):
     require(actor, 'can_assign_followup_cases')
     case = _lock_case(actor, case_id, expected_revision); _active(case)
+    from .workflow import is_shared
+    if is_shared(case.responsible_studio):raise ValidationError('Individual assignments are inactive in shared mode.')
     before = case.assigned_to_id
     case.assigned_to = _recipient(assigned_to_id, case.responsible_studio) if assigned_to_id is not None else None
     _sync_owner(case)
@@ -384,8 +396,10 @@ def transfer_case(*, actor, case_id, studio_id, assigned_to_id=_UNCHANGED, note=
     explanation = _note(note)
     before = {'studio_id': case.responsible_studio_id, 'assigned_to_id': case.assigned_to_id}
     local_date(destination)
+    from .workflow import is_shared
+    if is_shared(destination) and assigned_to_id is not _UNCHANGED:raise ValidationError('Keep the stored assignment unchanged when transferring to a shared studio.')
     if assigned_to_id is _UNCHANGED:
-        if case.assigned_to_id:
+        if case.assigned_to_id and not is_shared(destination):
             _recipient(case.assigned_to_id, destination)
     elif assigned_to_id is None:
         case.assigned_to = None  # Transfer may explicitly return work to unassigned.
@@ -529,7 +543,8 @@ def _validate_resolution_purchase(case, purchase):
 
 def _close(actor, case, outcome, note='', purchase_id=None):
     _active(case)
-    require(actor, 'can_close_own_followup_cases' if case.assigned_to_id == actor.pk else 'can_close_other_followup_cases')
+    from .workflow import closure_capability
+    require(actor, closure_capability(actor,case))
     restricted = _blocked(case) or case.status == 'restricted_review'
     if restricted:
         require(actor, 'can_close_do_not_contact_cases')
@@ -566,8 +581,10 @@ def reopen_case(*, actor, case_id, contact_date, contact_time=None, note, assign
         raise Conflict('Another active follow-up already exists for this client and site.')
     explanation = _note(note)
     before = {'outcome': case.closure_outcome, 'closed_at': case.closed_at.isoformat(), 'assigned_to_id': case.assigned_to_id,'closing_evidence':case.closing_evidence}
+    from .workflow import is_shared
+    if is_shared(case.responsible_studio) and assigned_to_id is not _UNCHANGED:raise ValidationError('Keep the stored assignment unchanged in shared mode.')
     if assigned_to_id is _UNCHANGED:
-        if case.assigned_to_id:
+        if case.assigned_to_id and not is_shared(case.responsible_studio):
             _recipient(case.assigned_to_id, case.responsible_studio)
     elif assigned_to_id is None:
         if case.assigned_to_id is not None:
@@ -660,11 +677,17 @@ def record_contact(*, actor, case_id, channel, direction, outcome, next_step, ac
                    closure_outcome=None, closure_note='', purchase_id=None, change_note='', expected_revision=None):
     require(actor, 'can_contact_clients')
     case = _lock_case(actor, case_id, expected_revision); _active(case)
-    other = case.assigned_to_id != actor.pk
+    from .workflow import is_shared
+    shared=is_shared(case.responsible_studio)
+    other = case.assigned_to_id != actor.pk and not shared
     if other:
         require(actor, 'can_record_other_case_interactions')
     if direction not in FollowUpActivity.Direction.values or channel not in FollowUpActivity.Channel.values or outcome not in FollowUpActivity.Outcome.values:
         raise ValidationError('Select a valid channel, direction and outcome.')
+    if outcome == 'awaiting_reply' and other:
+        _note(change_note, 'change_note')
+    if outcome == 'awaiting_reply' and (direction != 'outbound' or channel not in ('whatsapp','email','sms') or next_step not in ('preserve','schedule')):
+        raise ValidationError('Awaiting reply is only available for sent WhatsApp, email or SMS messages; preserve or schedule the next action.')
     if direction == 'outbound' and (case.status != 'open' or _blocked(case)):
         raise ValidationError('Outbound outreach is paused or restricted.')
     if outcome == 'do_not_contact' and next_step != 'restrict' and not (next_step == 'preserve' and direction == 'inbound' and _blocked(case)):
@@ -680,7 +703,7 @@ def record_contact(*, actor, case_id, channel, direction, outcome, next_step, ac
     notes = _note(notes, required=False)
     if next_step == 'preserve':
         incoming_review = direction == 'inbound' and case.status in ('awaiting_confirmation', 'restricted_review')
-        if (not other and not incoming_review) or activity_id is not None:
+        if (not other and not shared and not incoming_review and outcome != 'awaiting_reply') or activity_id is not None:
             raise ValidationError('Preserve the existing next action only for unscheduled coverage or incoming contact during review.')
     elif next_step in ('schedule', 'await_confirmation'):
         _schedule_right(actor, case, change_note)
@@ -705,4 +728,52 @@ def record_contact(*, actor, case_id, channel, direction, outcome, next_step, ac
         _restrict(actor, case.client, case.responsible_studio, notes)
         case.refresh_from_db()
         return case  # Restriction operation already advances the case revision.
+    return _finish(case)
+
+
+def _reply_activity(actor, case, activity_id):
+    from .access import visible_activities
+    activity = visible_activities(actor).filter(case=case, pk=identifier(activity_id, 'activity_id'), status='completed', outcome='awaiting_reply').first()
+    if not activity:
+        raise NotFound('Awaiting-reply interaction not found.')
+    return activity
+
+
+@operation
+def resolve_contact_reply(*, actor, case_id, activity_id, outcome, response_notes='', change_note='',
+                          next_step='preserve', review_date=None, purchase_note='', expected_revision=None):
+    require(actor, 'can_contact_clients')
+    case = _lock_case(actor, case_id, expected_revision)
+    activity = _reply_activity(actor, case, activity_id)
+    from .workflow import is_shared
+    if not is_shared(case.responsible_studio) and case.assigned_to_id != actor.pk:
+        require(actor, 'can_record_other_case_interactions')
+        _note(change_note, 'change_note')
+    if ContactReplyResolution.objects.filter(activity=activity).exists():
+        raise Conflict('This interaction has already been completed.')
+    if outcome not in FollowUpActivity.Outcome.values or outcome == 'awaiting_reply':
+        raise ValidationError('Choose a final interaction outcome.')
+    if next_step not in ('preserve','await_confirmation','restrict'):
+        raise ValidationError('Preserve the existing plan or record a purchase/opt-out.')
+    if outcome == 'do_not_contact' and next_step != 'restrict':
+        raise ValidationError('A request to stop outreach must set the site-wide restriction.')
+    if next_step == 'restrict' and outcome != 'do_not_contact':
+        raise ValidationError('Only an explicit opt-out can restrict outreach.')
+    if next_step == 'await_confirmation' and outcome != 'already_bought':
+        raise ValidationError('Purchase review requires a reported purchase.')
+    if outcome == 'already_bought' and case.status == 'open' and next_step != 'await_confirmation':
+        raise ValidationError('A reported purchase must await confirmation.')
+    if case.status == 'closed' and next_step != 'preserve':
+        raise ValidationError('Reopen the case before changing its work.')
+    notes = _note(response_notes, required=outcome in ('other','do_not_contact'))
+    resolution = ContactReplyResolution.objects.create(activity=activity,outcome=outcome,response_notes=notes,completed_by=actor,completed_at=timezone.now())
+    _event(actor,case,'reply_completed',activity=activity,studio=activity.studio,
+           after={'resolution_id':resolution.pk,'outcome':outcome},note=notes)
+    if next_step == 'await_confirmation':
+        _schedule_right(actor,case,change_note)
+        _await(actor,case,review_date,purchase_note)
+    elif next_step == 'restrict':
+        _restrict(actor,case.client,case.responsible_studio,notes)
+        case.refresh_from_db()
+        return case
     return _finish(case)

@@ -170,6 +170,7 @@ class FollowUpActivity(ValidatedModel):
         INBOUND = 'inbound', 'Inbound'
 
     class Outcome(models.TextChoices):
+        AWAITING_REPLY = 'awaiting_reply', 'Awaiting reply'
         CONTACTED = 'contacted', 'Contacted'
         NO_ANSWER = 'no_answer', 'No answer'
         INTERESTED = 'interested', 'Interested'
@@ -207,13 +208,20 @@ class FollowUpActivity(ValidatedModel):
             models.CheckConstraint(check=Q(status__in=['planned', 'completed', 'cancelled']), name='crm_activity_status_valid'),
             models.CheckConstraint(check=Q(direction__in=['inbound','outbound']), name='crm_activity_direction_valid'),
             models.CheckConstraint(check=Q(channel__in=['','call','whatsapp','sms','email','in_person','other']), name='crm_activity_channel_valid'),
-            models.CheckConstraint(check=Q(outcome__in=['','contacted','no_answer','interested','not_interested','already_bought','wrong_contact','do_not_contact','other']), name='crm_activity_outcome_valid'),
+            models.CheckConstraint(check=Q(outcome__in=['','awaiting_reply','contacted','no_answer','interested','not_interested','already_bought','wrong_contact','do_not_contact','other']), name='crm_activity_outcome_valid'),
+            models.CheckConstraint(check=~Q(outcome='awaiting_reply') | Q(status='completed',direction='outbound',channel__in=['whatsapp','email','sms']), name='crm_reply_pending_message'),
             models.CheckConstraint(check=Q(scheduled_time__isnull=True) | Q(scheduled_date__isnull=False), name='crm_activity_time_needs_date'),
             models.CheckConstraint(check=~Q(status='planned') | Q(scheduled_date__isnull=False, direction='outbound', outcome='', completed_at__isnull=True, recorded_at__isnull=True, performed_by__isnull=True, cancelled_at__isnull=True, cancelled_by__isnull=True, cancellation_note=''), name='crm_activity_planned_fields'),
             models.CheckConstraint(check=~Q(status='completed') | (Q(completed_at__isnull=False, recorded_at__isnull=False, performed_by__isnull=False, cancelled_at__isnull=True, cancelled_by__isnull=True, cancellation_note='') & ~Q(channel='') & ~Q(outcome='')), name='crm_activity_completed_fields'),
             models.CheckConstraint(check=~Q(status='cancelled') | (Q(cancelled_at__isnull=False, cancelled_by__isnull=False, completed_at__isnull=True, recorded_at__isnull=True, performed_by__isnull=True, outcome='') & ~Q(cancellation_note='')), name='crm_activity_cancelled_fields'),
         ]
         indexes = [models.Index(fields=['studio', 'status', 'scheduled_date'], name='crm_activity_contact_due')]
+
+    @property
+    def interaction_state(self):
+        if self.status != self.Status.COMPLETED:
+            return self.status
+        return 'awaiting_reply' if self.outcome == self.Outcome.AWAITING_REPLY and not hasattr(self, 'reply_resolution') else 'completed'
 
     def clean(self):
         errors = {}
@@ -292,6 +300,33 @@ class AuditQuerySet(RetainedQuerySet):
         return super().bulk_create(objs, *args, **kwargs)
 
 
+class ContactReplyResolution(ValidatedModel):
+    """An immutable completion of a sent message; the original contact never changes."""
+    activity = models.OneToOneField(FollowUpActivity, on_delete=models.PROTECT, related_name='reply_resolution')
+    outcome = models.CharField(max_length=20, choices=[choice for choice in FollowUpActivity.Outcome.choices if choice[0] != 'awaiting_reply'])
+    response_notes = models.TextField(blank=True)
+    completed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='completed_contact_replies')
+    completed_at = models.DateTimeField(default=timezone.now, editable=False)
+    objects = AuditQuerySet.as_manager()
+
+    class Meta:
+        constraints = [models.CheckConstraint(check=Q(outcome__in=['contacted','no_answer','interested','not_interested','already_bought','wrong_contact','do_not_contact','other']), name='crm_reply_resolution_outcome')]
+
+    def clean(self):
+        activity = relation(self, 'activity')
+        if activity and (activity.outcome != 'awaiting_reply' or activity.status != 'completed'):
+            raise ValidationError({'activity': 'Only an awaiting-reply message can be completed.'})
+        if activity and activity.completed_at and self.completed_at and self.completed_at < activity.completed_at:
+            raise ValidationError({'completed_at': 'Completion cannot precede the sent message.'})
+        if self.outcome in ['other','do_not_contact'] and not self.response_notes.strip():
+            raise ValidationError({'response_notes': 'Explain this outcome.'})
+
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValidationError('Reply completions are append-only.')
+        return super().save(*args, **kwargs)
+
+
 class FollowUpAuditEntry(ValidatedModel):
     class Event(models.TextChoices):
         CREATED = 'created', 'Case created'
@@ -301,6 +336,7 @@ class FollowUpAuditEntry(ValidatedModel):
         SCHEDULED = 'scheduled', 'Contact scheduled'
         RESCHEDULED = 'rescheduled', 'Contact rescheduled'
         CONTACT_RECORDED = 'contact_recorded', 'Contact recorded'
+        REPLY_COMPLETED = 'reply_completed', 'Reply completed'
         AWAITING_CONFIRMATION = 'awaiting_confirmation', 'Awaiting purchase confirmation'
         REVIEW_CHANGED = 'review_changed', 'Internal review changed'
         OUTREACH_RESUMED = 'outreach_resumed', 'Outreach resumed'
@@ -323,7 +359,7 @@ class FollowUpAuditEntry(ValidatedModel):
 
     class Meta:
         ordering = ['occurred_at', 'id']
-        constraints = [models.CheckConstraint(check=Q(event__in=['created','claimed','assigned','transferred','scheduled','rescheduled','contact_recorded','awaiting_confirmation','review_changed','outreach_resumed','closed','reopened','restriction_set','restriction_removed']), name='crm_audit_event_valid')]
+        constraints = [models.CheckConstraint(check=Q(event__in=['created','claimed','assigned','transferred','scheduled','rescheduled','contact_recorded','reply_completed','awaiting_confirmation','review_changed','outreach_resumed','closed','reopened','restriction_set','restriction_removed']), name='crm_audit_event_valid')]
 
     def clean(self):
         errors = {}
@@ -409,3 +445,30 @@ class SourceState(models.Model):
     studio=models.OneToOneField('core_data.Studio',on_delete=models.CASCADE,primary_key=True,related_name='crm_source_state')
     revision=models.PositiveBigIntegerField(default=0)
     changed_at=models.DateTimeField(default=timezone.now)
+
+
+class StudioFollowUpWorkflow(models.Model):
+    studio = models.OneToOneField('core_data.Studio', on_delete=models.PROTECT, related_name='followup_workflow')
+    shared_mode = models.BooleanField(default=True)
+    revision = models.PositiveIntegerField(default=1)
+
+
+class StudioFollowUpWorkflowAudit(ValidatedModel):
+    objects = AuditQuerySet.as_manager()
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError('Audit entries are append-only.')
+        return super().save(*args, **kwargs)
+
+    studio = models.ForeignKey('core_data.Studio', on_delete=models.PROTECT)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    request_id = models.UUIDField()
+    previous_shared_mode = models.BooleanField()
+    shared_mode = models.BooleanField()
+    expected_revision = models.PositiveIntegerField()
+    applied_revision = models.PositiveIntegerField()
+    changed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['actor','request_id'], name='crm_workflow_change_request_unique')]

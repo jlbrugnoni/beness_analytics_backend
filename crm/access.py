@@ -36,7 +36,8 @@ def visible_cases(actor):
     rows = scoped_queryset_for_user(FollowUpCase.objects.filter(client__site_id=F('site_id'),
         responsible_studio__site_id=F('site_id')), actor, studio_field='responsible_studio_id')
     if not has(actor, 'can_view_other_cases'):
-        rows = rows.filter(Q(assigned_to=actor) | Q(assigned_to__isnull=True))
+        from .workflow import shared_studio_ids
+        rows = rows.filter(Q(responsible_studio_id__in=shared_studio_ids()) | Q(assigned_to=actor) | Q(assigned_to__isnull=True))
     return rows
 
 

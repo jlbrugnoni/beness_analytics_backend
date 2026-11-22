@@ -1421,14 +1421,27 @@ def client_profile_view(request, client_id):
     lifetime_summary["health_labels"] = client_health_labels(lifetime_health_row)
 
     from .client_overview import build_monthly_clients
-    monthly_data = build_monthly_clients(request, client_id=client.id, month=selected_month)
+    from core_data.access import authorized_studios
+    from crm.services import studio_timezone
+    profile_studio = authorized_studios(request.user, site_id=client.site_id,
+        studio_id=request.query_params.get('studio') or None).first()
+    current_day = timezone.localdate(timezone=studio_timezone(profile_studio)) if profile_studio else timezone.localdate()
+    monthly_data = build_monthly_clients(request, client_id=client.id, month=selected_month, today=current_day)
     monthly_detail = monthly_data['results'][0] if monthly_data['results'] else None
+    current_data = monthly_data if selected_month == current_day.replace(day=1) else build_monthly_clients(
+        request, client_id=client.id, month=current_day.replace(day=1), today=current_day)
+    current_detail = current_data['results'][0] if current_data['results'] else None
+    from crm.read_models import client_followups
+    current_followup = client_followups(request, [current_detail]).get(client.id) if current_detail else None
 
     from crm.models import ClientContactRestriction
     restriction_active = ClientContactRestriction.objects.filter(client=client,site_id=client.site_id,removed_at__isnull=True).exists()
     return Response({
         "contact_restriction_active": restriction_active,
         "monthly_detail": monthly_detail,
+        "current_situation": {"as_of_date": current_day.isoformat(), "month": current_data['period']['month'], "detail": current_detail,
+                              "data_freshness": current_data['data_freshness']},
+        "current_follow_up": current_followup,
         "metrics_available": bool(lifetime_rows),
         "client": {
             "id": client.id,

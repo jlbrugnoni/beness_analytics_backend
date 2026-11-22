@@ -332,3 +332,40 @@ def reopen_request_view(request,case_id,request_id):
     response=Response({**reopen_ack(request,receipt),'replayed':True} if receipt else {'state':'unconfirmed'},status=200 if receipt else 202)
     response['Cache-Control']='private, no-store'
     return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def client_history_view(request,client_id):
+    from .contacts import client_contact_history
+    validate_requested_scope(request)
+    response=Response(client_contact_history(request,client_id));response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def workflow_settings_view(request):
+    from .workflow import settings_data
+    response=Response(settings_data(request.user));response['Cache-Control']='private, no-store'
+    return response
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def workflow_change_view(request,studio_id):
+    from .workflow import change_workflow
+    from .serializers import StudioWorkflowSerializer
+    from .services import Conflict
+    from django.db import IntegrityError,OperationalError
+    from django.core.exceptions import ValidationError as ModelValidationError
+    require(request.user,'can_manage_followup_settings')
+    serializer=StudioWorkflowSerializer(data=request.data);serializer.is_valid(raise_exception=True)
+    try:response=Response(change_workflow(request.user,studio_id,**serializer.validated_data))
+    except (Conflict,IntegrityError,ModelValidationError) as error:response=Response({'code':'followup_conflict','detail':'The setting or request changed. Reload and retry.'},status=409)
+    except OperationalError as error:
+        code=getattr(error.__cause__,'pgcode',None);sqlite_code=getattr(error.__cause__,'sqlite_errorname','')
+        if code not in ('40001','40P01','55P03') and not sqlite_code.startswith(('SQLITE_BUSY','SQLITE_LOCKED')):raise
+        response=Response({'code':'storage_busy','detail':'The setting is busy. Reload and retry.'},status=409)
+    response['Cache-Control']='private, no-store'
+    return response

@@ -312,6 +312,34 @@ class MonthlyClientOverviewTests(TestCase):
         self.assertEqual(row['membership']['not_renewed_activity']['status'],'attending_unpaid')
         self.assertEqual(row['membership']['source_purchase']['expiration_date'],'2026-09-30')
 
+    def test_trial_membership_purchase_is_visible_before_monthly_retention_threshold(self):
+        for label,trial_day,sale_day,activation in [('Partial',16,24,date(2026,10,24)),('November start A',31,31,date(2026,11,1)),('November start B',31,31,date(2026,11,1))]:
+            client=self.make_client(label)
+            self.visit(client,date(2026,10,trial_day),option=self.trial)
+            purchase=self.purchase(client,date(2026,10,sale_day),option=self.member,activation_date=activation,expiration_date=date(2026,11,30))
+            october=self.rows()[client.pk]
+            self.assertEqual(october['category'],'trial')
+            self.assertIsNone(october['membership_status'])
+            self.assertTrue(october['trial']['converted_to_member_within_30_days'])
+            self.assertEqual(october['trial']['membership_conversion_purchase']['id'],purchase.pk)
+            self.assertEqual(october['membership']['latest_purchase_in_month']['id'],purchase.pk)
+            self.assertIsNone(october['membership']['latest_purchase_in_month']['amount'])
+            november=self.rows(month='2026-11')[client.pk]
+            self.assertEqual(november['category'],'new_member')
+            self.assertEqual(november['trial']['attended_count'],0)
+            self.assertEqual(november['trial_history']['first_attended_date'],f'2026-10-{trial_day:02}')
+            self.assertTrue(november['trial_history']['converted_to_member_within_30_days'])
+
+    def test_trial_membership_evidence_does_not_include_hidden_studio_or_future_sales(self):
+        client=self.make_client()
+        self.visit(client,date(2026,10,31),option=self.trial)
+        self.purchase(client,date(2026,10,31),option=self.member,studio=self.b,activation_date=date(2026,11,1),expiration_date=date(2026,11,30))
+        row=self.rows()[client.pk]
+        self.assertFalse(row['trial']['converted_to_member_within_30_days'])
+        self.assertIsNone(row['membership']['latest_purchase_in_month'])
+        self.purchase(client,date(2026,11,25),option=self.member,activation_date=date(2026,11,25),expiration_date=date(2026,12,24))
+        self.assertFalse(self.rows(month='2026-11')[client.pk]['trial_history']['converted_to_member_within_30_days'])
+
     def test_future_activation_is_visible_without_inventing_current_membership(self):
         client=self.make_client()
         self.purchase(client,date(2026,10,10),option=self.member,activation_date=date(2026,11,1),expiration_date=date(2026,11,30))
@@ -384,6 +412,41 @@ class MonthlyClientOverviewTests(TestCase):
         self.profile.can_view_client_profiles=False
         self.profile.save()
         self.assertEqual(self.api.get(reverse('analytics-client-profile',args=[client.pk])).status_code,403)
+
+    def test_profile_current_situation_is_independent_of_historical_month(self):
+        client=self.make_client('Current profile')
+        self.purchase(client,date(2026,10,1),option=self.member,activation_date=date(2026,10,1),expiration_date=date(2026,10,31))
+        self.purchase(client,date(2026,11,1),option=self.member,activation_date=date(2026,11,1),expiration_date=date(2026,11,30))
+        self.profile.can_view_client_profiles=True;self.profile.save()
+        url=reverse('analytics-client-profile',args=[client.pk])
+        old=self.api.get(url,{'month':'2026-09','studio':self.a.pk}).data
+        recent=self.api.get(url,{'month':'2026-10','studio':self.a.pk}).data
+        self.assertEqual(old['current_situation'],recent['current_situation'])
+        current=recent['current_situation']
+        self.assertEqual(current['as_of_date'],'2026-11-21')
+        self.assertEqual(current['month'],'2026-11')
+        self.assertEqual(current['detail']['membership']['source_purchase']['date'],'2026-11-01')
+        self.assertIsNone(current['detail']['membership']['source_purchase']['amount'])
+        self.assertIsNone(recent['current_follow_up']['case'])
+        self.assertEqual(recent['monthly_detail']['membership']['source_purchase']['date'],'2026-10-01')
+
+    def test_profile_current_followup_obeys_case_permission(self):
+        from uuid import uuid4
+        from crm.services import create_case
+        client=self.make_client('Profile follow-up')
+        self.purchase(client,date(2026,10,1))
+        for flag in ['can_view_client_profiles','can_view_followup_cases','can_create_followup_cases']:setattr(self.profile,flag,True)
+        self.profile.save()
+        case=create_case(request_id=uuid4(),actor=self.user,client_id=client.pk,studio_id=self.a.pk,opening_month='2026-10-01',contact_date='2026-11-22',note='Private opening note')
+        url=reverse('analytics-client-profile',args=[client.pk])
+        response=self.api.get(url,{'studio':self.a.pk,'month':'2026-09'})
+        self.assertEqual(response.status_code,200,response.data)
+        self.assertEqual(response.data['current_follow_up']['case']['id'],case.pk)
+        self.assertNotIn('opening_note',response.data['current_follow_up']['case'])
+        self.profile.can_view_followup_cases=False;self.profile.save()
+        response=self.api.get(url,{'studio':self.a.pk})
+        self.assertEqual(response.data['current_follow_up']['availability'],'not_permitted')
+        self.assertIsNone(response.data['current_follow_up']['case'])
 
     def test_recent_attendance_is_ten_actual_visits_across_history_in_scope(self):
         client=self.make_client()
@@ -465,6 +528,32 @@ class MonthlyClientOverviewTests(TestCase):
         self.assertEqual(searched['categories']['new_non_member'],1)
         self.assertEqual(searched['categories']['new_member'],0)
         self.assertEqual(self.get(activity='inactive').data['category_summary']['total'],0)
+
+    def test_membership_summary_retains_nonrenewal_breakdown_when_activity_selected(self):
+        for label,revenue in [('Paid',10),('Unpaid',0),('Inactive',None)]:
+            client=self.make_client(label)
+            self.purchase(client,date(2026,9,1),option=self.member,activation_date=date(2026,9,1),expiration_date=date(2026,9,30))
+            if revenue is not None:self.visit(client,date(2026,10,10),revenue=revenue)
+        base=self.get(segment='members').data
+        split=base['category_summary']['not_renewed_activity']
+        self.assertEqual(split,{'attending_paid':1,'attending_unpaid':1,'inactive':1,'unknown':0})
+        selected=self.get(segment='members',category='not_renewed',activity='attending_unpaid').data
+        self.assertEqual(selected['count'],1)
+        self.assertEqual(selected['category_summary'],base['category_summary'])
+        self.assertEqual(self.get(segment='members',search='Unpaid').data['category_summary']['not_renewed_activity']['attending_paid'],0)
+
+    def test_trials_use_conversion_categories_without_changing_retention_status(self):
+        for label,option in [('Member',self.member),('Bonus',self.pack),('Trial only',None)]:
+            client=self.make_client(label);self.visit(client,date(2026,10,31),option=self.trial)
+            if option:self.purchase(client,date(2026,10,31),option=option,activation_date=date(2026,11,1),expiration_date=date(2026,11,30))
+        data=self.get(segment='trials').data
+        self.assertEqual(data['category_summary']['categories'],{'new_member':1,'new_non_member':1,'trial':1})
+        members=self.get(segment='trials',category='new_member').data
+        self.assertEqual(members['count'],1)
+        self.assertEqual(members['results'][0]['trial_category'],'new_member')
+        self.assertIsNone(members['results'][0]['membership_status'])
+        self.assertEqual(self.get(segment='trials',category='new_non_member').data['count'],1)
+        self.assertEqual(self.get(segment='trials',category='trial').data['count'],1)
 
     def test_strict_parameters_and_stable_pagination(self):
         for name in ['Beta','Alpha','Gamma']:

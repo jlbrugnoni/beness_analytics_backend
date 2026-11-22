@@ -72,6 +72,9 @@ def creation_context(request,client_id):
         'preview':None,'assignees':[],'can_assign':has(request.user,'can_assign_followup_cases'),'can_self_claim':False,
         'can_view_money':has(request.user,'can_view_money')}
     if not studio:return data
+    from .workflow import is_shared
+    shared=is_shared(studio);data['shared_mode']=shared
+    data['can_assign']=data['can_assign'] and not shared
     today=local_date(studio)
     if month>today.replace(day=1):data['blocked']='future_month';return data
     if blocked:return data
@@ -84,7 +87,7 @@ def creation_context(request,client_id):
         'latest_purchase':latest,'membership':source,'currency':row['selected_month']['currency'],
         'newer_purchase':bool(latest and latest['date']>month_end(month).isoformat()),
         'warnings':row['evidence_warnings']}
-    data['can_self_claim']=has(request.user,'can_claim_followup_cases') and contact_eligible(request.user,studio)
+    data['can_self_claim']=not shared and has(request.user,'can_claim_followup_cases') and contact_eligible(request.user,studio)
     if data['can_assign']:
         data['assignees']=[{'id':user.pk,'name':' '.join(filter(None,[user.first_name,user.last_name])) or user.username or user.email}
             for user in eligible_assignees(request.user,studio.pk)]

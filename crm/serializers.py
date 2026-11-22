@@ -64,7 +64,7 @@ class ContactRecordSerializer(serializers.Serializer):
     expected_revision=serializers.IntegerField(min_value=1,max_value=2**63-1)
     channel=serializers.ChoiceField(choices=['call','whatsapp','sms','email','in_person','other'])
     direction=serializers.ChoiceField(choices=['inbound','outbound'])
-    outcome=serializers.ChoiceField(choices=['contacted','no_answer','interested','not_interested','already_bought','wrong_contact','do_not_contact','other'])
+    outcome=serializers.ChoiceField(choices=['awaiting_reply','contacted','no_answer','interested','not_interested','already_bought','wrong_contact','do_not_contact','other'])
     next_step=serializers.ChoiceField(choices=['schedule','preserve','await_confirmation','restrict','close'])
     activity_id=serializers.IntegerField(required=False,allow_null=True,min_value=1,max_value=2**63-1,default=None)
     occurred_at=ActualContactTime()
@@ -85,6 +85,8 @@ class ContactRecordSerializer(serializers.Serializer):
         return super().to_internal_value(data)
 
     def validate(self,data):
+        if data['outcome']=='awaiting_reply' and (data['channel'] not in ['whatsapp','email','sms'] or data['direction']!='outbound' or data['next_step'] not in ['preserve','schedule']):
+            raise serializers.ValidationError('Awaiting reply requires an outgoing message and preserving or scheduling the next action.')
         if data['outcome'] in ['other','do_not_contact'] and not data['notes'].strip():raise serializers.ValidationError({'notes':'Explain this outcome.'})
         if data['next_step']=='schedule' and data['contact_date'] is None:raise serializers.ValidationError({'contact_date':'Schedule the next contact.'})
         if data['next_step']=='await_confirmation' and (data['review_date'] is None or not data['purchase_note'].strip()):raise serializers.ValidationError('Provide a review date and purchase report.')
@@ -152,6 +154,18 @@ class CaseReopenSerializer(serializers.Serializer):
 
     def to_internal_value(self,data):
         if not isinstance(data,Mapping):raise serializers.ValidationError('Provide a reopening object.')
+        unknown=set(data)-set(self.fields)
+        if unknown:raise serializers.ValidationError({key:'This field is not accepted.' for key in sorted(unknown)})
+        return super().to_internal_value(data)
+
+
+class StudioWorkflowSerializer(serializers.Serializer):
+    request_id=serializers.UUIDField()
+    expected_revision=serializers.IntegerField(min_value=0,max_value=2**31-1)
+    shared_mode=serializers.BooleanField()
+
+    def to_internal_value(self,data):
+        if not isinstance(data,Mapping):raise serializers.ValidationError('Provide a settings object.')
         unknown=set(data)-set(self.fields)
         if unknown:raise serializers.ValidationError({key:'This field is not accepted.' for key in sorted(unknown)})
         return super().to_internal_value(data)

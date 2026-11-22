@@ -42,13 +42,13 @@ def completed_data(request):
             if bounds['closed_to']:term &= Q(closed_at__lt=datetime.combine(bounds['closed_to']+timedelta(days=1),time.min,tzinfo=zone))
             scoped |= term
         rows=rows.filter(scoped)
+    from .workflow import workflow_scope,filter_ownership
+    workflow=workflow_scope(studios)
     employees=[]
-    if filters['ownership']=='all':
+    if filters['ownership']=='all' and not workflow['shared_studio_ids']:
         from core_data.models import CustomUser
         employees=[{**person(user),'active':user.is_active} for user in CustomUser.objects.filter(pk__in=rows.values('assigned_to_id')).order_by('first_name','last_name','pk')]
-    if filters['ownership']=='mine':rows=rows.filter(assigned_to=request.user)
-    elif filters['ownership']=='unassigned':rows=rows.filter(assigned_to__isnull=True)
-    if filters['employee']:rows=rows.filter(assigned_to_id=filters['employee'])
+    rows=filter_ownership(rows,filters,request.user,workflow)
     grouped=dict(rows.values_list('closure_outcome').annotate(total=Count('pk')))
     outcome_summary={'total':sum(grouped.values()),'outcomes':[{'key':key,'count':grouped.get(key,0)} for key in FollowUpCase.Closure.values]}
     if outcome:rows=rows.filter(closure_outcome=outcome)
@@ -56,17 +56,19 @@ def completed_data(request):
     cases=list(rows.select_related('client','assigned_to','closed_by','responsible_studio__site').order_by('-closed_at','-pk')[offset:offset+filters['page_size']])
     restricted=_restriction_clients([case.client_id for case in cases])
     results=[{**_case_dto(case,{},ids,case.client_id in restricted),'closed_by':person(case.closed_by),'timezone':str(studio_timezone(case.responsible_studio))} for case in cases]
-    return {'outcome_summary':outcome_summary,'count':count,'page':filters['page'],'page_size':filters['page_size'],'has_next':offset+filters['page_size']<count,'employees':employees,'results':results}
+    return {'workflow':workflow,'outcome_summary':outcome_summary,'count':count,'page':filters['page'],'page_size':filters['page_size'],'has_next':offset+filters['page_size']<count,'employees':employees,'results':results}
 
 
 def reopen_context(request,case):
+    from .workflow import is_shared
+    shared=is_shared(case.responsible_studio)
     allowed=has(request.user,'can_reopen_followup_cases') and case.status=='closed'
     restricted=ClientContactRestriction.objects.filter(client_id=case.client_id,site_id=case.site_id,removed_at__isnull=True).exists()
     duplicate=FollowUpCase.objects.filter(client_id=case.client_id,site_id=case.site_id).exclude(status='closed').exists() if allowed else False
-    assign=allowed and has(request.user,'can_assign_followup_cases')
+    assign=allowed and not shared and has(request.user,'can_assign_followup_cases')
     return {'can_reopen':allowed and not restricted and not duplicate,'blocked_reason':'restricted' if restricted else 'active_case' if duplicate else None,
         'can_assign':assign,'today':local_date(case.responsible_studio).isoformat(),
-        'owner_eligible':contact_eligible(case.assigned_to,case.responsible_studio) if case.assigned_to_id else None,
+        'owner_eligible':contact_eligible(case.assigned_to,case.responsible_studio) if case.assigned_to_id and not shared else None,
         'assignees':[person(user) for user in eligible_assignees(request.user,case.responsible_studio_id)] if assign else []}
 
 

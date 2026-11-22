@@ -7,9 +7,11 @@ from .services import Conflict,_fingerprint,_schedule_right,review_reported_purc
 def review_context(request,case,summary,today):
     from .contacts import person
     from .read_models import _selected_studios
+    from .workflow import is_shared
+    shared=is_shared(case.responsible_studio)
     awaiting=case.status=='awaiting_confirmation'
     active=awaiting and not summary['restriction_active']
-    can_manage=active and (case.assigned_to_id==request.user.pk and has(request.user,'can_contact_clients') or has(request.user,'can_manage_other_case_activities'))
+    can_manage=active and ((shared or case.assigned_to_id==request.user.pk) and has(request.user,'can_contact_clients') or has(request.user,'can_manage_other_case_activities'))
     report=None
     if case.purchase_reported_at and has(request.user,'can_view_client_interactions'):
         # The case can move studios after the report. The report belongs to the

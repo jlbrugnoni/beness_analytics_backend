@@ -13,7 +13,8 @@ ACTIONS={'claim':('claim_case','can_claim_followup_cases',claim_case),
 def assignment_context(request,case_id):
     summary=case_summary(request,case_id)
     case=_selected_cases(request).select_related('assigned_to','responsible_studio').get(pk=case_id)
-    active=case.status!='closed'
+    from .workflow import is_shared
+    active=case.status!='closed' and not is_shared(case.responsible_studio)
     can_assign=active and has(request.user,'can_assign_followup_cases')
     return {'revision':case.revision,'assigned_to':summary['assigned_to'],
         'owner_eligible':contact_eligible(case.assigned_to,case.responsible_studio) if case.assigned_to_id else None,

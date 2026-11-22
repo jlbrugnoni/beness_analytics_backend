@@ -10,7 +10,7 @@ from .read_models import _case_dto,_plans,_selected_cases,_selected_studios
 from .services import studio_timezone
 
 COLUMNS=('overdue','today','upcoming','awaiting_confirmation')
-OWNERSHIPS=('mine','unassigned','all')
+OWNERSHIPS=('mine','unassigned','all','shared')
 PARAMETERS={'site','studio','ownership','column','search','page','page_size','employee'}
 
 
@@ -72,19 +72,19 @@ def board_data(request):
     require(request.user,'can_view_followup_cases')
     filters=board_filters(request);now=timezone.now()
     studios=list(_selected_studios(request).select_related('site').order_by('site_id','name','pk'))
+    from .workflow import workflow_scope,filter_ownership
+    workflow=workflow_scope(studios)
     rows,clocks=_queues(request,studios,now)
     if filters['search']:rows=rows.filter(Q(client__name__icontains=filters['search'])|Q(client__mindbody_id__icontains=filters['search']))
     employees=[]
     can_all=filters['ownership']=='all' or has(request.user,'can_view_other_cases')
-    if can_all and filters['ownership']=='all':
+    if can_all and filters['ownership']=='all' and not workflow['shared_studio_ids']:
         # Filter choices describe existing visible work, including ineligible former
         # owners. They are not the eligible-assignee list and grant no authority.
         from core_data.models import CustomUser
         employees=[{'id':user.pk,'name':' '.join(filter(None,[user.first_name,user.last_name])) or user.username or user.email,
             'active':user.is_active} for user in CustomUser.objects.filter(pk__in=rows.exclude(assigned_to__isnull=True).values('assigned_to_id')).order_by('first_name','last_name','pk')]
-    if filters['ownership']=='mine':rows=rows.filter(assigned_to=request.user)
-    elif filters['ownership']=='unassigned':rows=rows.filter(assigned_to__isnull=True)
-    if filters['employee']:rows=rows.filter(assigned_to_id=filters['employee'])
+    rows=filter_ownership(rows,filters,request.user,workflow)
     review=Q(_queue='needs_review') | Q(_queue='awaiting_confirmation',review_date__lte=F('_local_today'))
     counts=rows.aggregate(total=Count('pk'),unassigned=Count('pk',filter=Q(assigned_to__isnull=True)),**{key:Count('pk',filter=Q(_queue=key)) for key in COLUMNS},
         needs_review=Count('pk',filter=review),paused=Count('pk',filter=Q(_contact_restricted=True)|Q(status='restricted_review')),
@@ -107,7 +107,7 @@ def board_data(request):
             'next_action_date':due.isoformat() if due else None,
             'timing':('overdue' if due<case._local_today else 'today' if due==case._local_today else 'upcoming') if due else 'unscheduled'})
         results.append(dto)
-    return {'computed_at':now.isoformat(),'filters':filters,'ownership_options':['mine','unassigned']+(['all'] if can_all else []),
+    return {'computed_at':now.isoformat(),'filters':filters,'workflow':workflow,'ownership_options':(['shared'] if workflow['all_shared'] else ['mine','unassigned']+(['all'] if can_all else [])),
         'scope':{'studios':clocks,'includes_inaccessible_studios':False},
         'employees':employees,'summary':{'overdue':counts['overdue'],'today':counts['today'],'needs_review':counts['needs_review'],'unassigned':counts['unassigned'],'scope':'current_filters'},
         'active_total':counts['total'],'columns':[{'key':key,'count':counts[key]} for key in COLUMNS],

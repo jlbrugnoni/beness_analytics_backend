@@ -252,7 +252,9 @@ def build_monthly_clients(request, *, today=None, client_id=None, month=None):
             continue
         rows.append(row)
     counts = overview_counts(rows)
-    category_summary = overview_counts([row for row in rows if row_matches(row, {**filters, 'category': 'all'})])
+    category_summary = overview_counts([row for row in rows if row_matches(row, {**filters, 'category': 'all', **({'activity': 'all'} if filters['segment'] == 'members' else {})})])
+    if filters['segment'] == 'trials':
+        category_summary['primary_categories'] = {key: sum(row['trial_category'] == key for row in rows if row_matches(row, {**filters, 'category': 'all'})) for key in ('new_member','new_non_member','trial')}
     filtered = [row for row in rows if row_matches(row, filters)]
     filtered_counts = overview_counts(filtered)
     filtered.sort(key=lambda row: (row['client'].casefold(), row['site_id'], row['client_id']))
@@ -287,7 +289,7 @@ def build_monthly_clients(request, *, today=None, client_id=None, month=None):
             'total_clients': len(rows), 'count': count, 'page': page, 'page_size': size, 'pages': pages,
             'next_page': page + 1 if page < pages else None, 'previous_page': page - 1 if page > 1 else None,
             'ordering': filters['ordering'], 'counts': counts, 'filtered_counts': filtered_counts,
-            'category_summary': {'total': category_summary['unique_clients'], 'categories': category_summary['primary_categories']},
+            'category_summary': {'total': category_summary['unique_clients'], 'categories': category_summary['primary_categories'], 'not_renewed_activity': category_summary['not_renewed_activity']},
             'counts_scope': 'authorized_locations_and_search_before_category_filters',
             'category_counts_are_a_partition': True, 'segment_and_indicator_counts_can_overlap': True,
             'results': page_rows,
@@ -423,7 +425,7 @@ def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attend
     current_studios.update(p['studio_id'] for p in covering_memberships(purchases, month))
     return {'client_id': client['id'], 'site_id': client['site_id'], 'site': client['site__name'],
             'client': client['name'], 'mindbody_id': client['mindbody_id'], 'email': client['email'], 'phone': client['phone'],
-            'category': primary, 'segments': segments, 'membership_status': status,
+            'category': primary, 'trial_category': 'new_member' if trial['converted_to_member_within_30_days'] else 'new_non_member' if trial['converted_within_30_days'] else 'trial', 'segments': segments, 'membership_status': status,
             'studio_ids': sorted((current_studios | previous_studios) - {None}),
             'selected_month_studio_ids': sorted(current_studios - {None}),
             'previous_month_studio_ids': sorted(previous_studios - {None}),
@@ -435,6 +437,7 @@ def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attend
                            'scoped_coverage_days': days, 'previous_scoped_coverage_days': previous_days,
                            'monthly_member_threshold': 15,
                            'positive_tracked_purchases_in_month': len(tracked_month_purchases),
+                           'latest_purchase_in_month': purchase_fact(tracked_month_purchases[-1], see_money) if tracked_month_purchases else None,
                            'has_tracked_purchase_history': any(p['pricing_option__track_retention'] and not conflicting_flags(p) and positive_purchase(p) for p in purchases),
                            'source_purchase': purchase_fact(snapshot_source, see_money),
                            'not_renewed_activity': activity},
@@ -445,6 +448,8 @@ def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attend
                            'previous_purchase_count': len(previous_non_member_purchases), 'purchase_count': len(non_member_purchases),
                            'products': products},
             'trial': trial,
+            'trial_history': _trial_facts([v for v in visits if v['visit_date'] <= today],
+                [p for p in purchases if p['sale_date'] <= today], today, today, see_money),
             'selected_month': {'bookings': len(month_visits), 'attended_visits': len(actual),
                                'no_shows': sum(v['no_show'] for v in month_visits),
                                'late_cancels': sum(v['late_cancel'] and not v['no_show'] for v in month_visits),
@@ -498,6 +503,7 @@ def _trial_facts(visits, purchases, stop, today, see_money):
             'conversion_window_elapsed': today >= window_end if window_end else None,
             'conversion_import_coverage_confirmed': False,
             'first_conversion_purchase': purchase_fact(within[0], see_money) if within else None,
+            'membership_conversion_purchase': purchase_fact(members[0], see_money) if members else None,
             'latest_purchase_after_trial': purchase_fact(paid[-1], see_money) if paid else None,
             'later_purchase_outside_30_days': bool(paid and not within),
             'window_extends_past_selected_month': bool(window_end and window_end > stop)}
@@ -515,7 +521,7 @@ def trial_matches(row, value):
 
 def row_matches(row, filters):
     return ((filters['segment'] == 'all' or filters['segment'] in row['segments'])
-            and (filters['category'] == 'all' or row['category'] == filters['category'])
+            and (filters['category'] == 'all' or (row['trial_category'] if filters['segment']=='trials' else row['category']) == filters['category'])
             and (filters['membership_status'] == 'all' or (row['membership_status'] or 'none') == filters['membership_status'])
             and (filters['non_member_status'] == 'all' or row['non_member']['status'] == filters['non_member_status'])
             and (filters['activity'] == 'all' or row['membership']['not_renewed_activity']['status'] == filters['activity'])
