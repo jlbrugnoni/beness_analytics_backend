@@ -3,7 +3,7 @@ from datetime import date,timedelta
 from django.db.models import Q,Count
 from rest_framework.exceptions import ValidationError,NotFound
 from .access import has,require,contact_eligible,eligible_assignees
-from .board import board_filters
+from .board import board_filters,reason_filters
 from .contacts import person,selected_case
 from .models import FollowUpCase,ClientContactRestriction,WorkflowReceipt
 from .read_models import _selected_cases,_selected_studios,_case_dto,_restriction_clients
@@ -19,6 +19,7 @@ def completed_data(request):
     for key in extra:params.pop(key,None)
     if 'column' in params:raise ValidationError({'column':'Completed cases have no board column.'})
     filters=board_filters(SimpleNamespace(user=request.user,query_params=params))
+    if filters['status_changed']:raise ValidationError({'status_changed':'Status changes are reviewed on active cases.'})
     outcome=request.query_params.get('outcome','')
     if outcome and outcome not in FollowUpCase.Closure.values:raise ValidationError({'outcome':'Select a closure outcome.'})
     bounds={}
@@ -49,6 +50,7 @@ def completed_data(request):
         from core_data.models import CustomUser
         employees=[{**person(user),'active':user.is_active} for user in CustomUser.objects.filter(pk__in=rows.values('assigned_to_id')).order_by('first_name','last_name','pk')]
     rows=filter_ownership(rows,filters,request.user,workflow)
+    rows,reason_summary=reason_filters(rows,filters,[s.pk for s in studios])
     grouped=dict(rows.values_list('closure_outcome').annotate(total=Count('pk')))
     outcome_summary={'total':sum(grouped.values()),'outcomes':[{'key':key,'count':grouped.get(key,0)} for key in FollowUpCase.Closure.values]}
     if outcome:rows=rows.filter(closure_outcome=outcome)
@@ -56,7 +58,7 @@ def completed_data(request):
     cases=list(rows.select_related('client','assigned_to','closed_by','responsible_studio__site').order_by('-closed_at','-pk')[offset:offset+filters['page_size']])
     restricted=_restriction_clients([case.client_id for case in cases])
     results=[{**_case_dto(case,{},ids,case.client_id in restricted),'closed_by':person(case.closed_by),'timezone':str(studio_timezone(case.responsible_studio))} for case in cases]
-    return {'workflow':workflow,'outcome_summary':outcome_summary,'count':count,'page':filters['page'],'page_size':filters['page_size'],'has_next':offset+filters['page_size']<count,'employees':employees,'results':results}
+    return {'reason_summary':reason_summary,'workflow':workflow,'outcome_summary':outcome_summary,'count':count,'page':filters['page'],'page_size':filters['page_size'],'has_next':offset+filters['page_size']<count,'employees':employees,'results':results}
 
 
 def reopen_context(request,case):

@@ -236,18 +236,21 @@ The backend foundation was committed as `501a0ca`; the remaining accepted correc
 work is being recorded in matching feature-branch milestone commits. Unrelated
 finance changes, private QA data and exports are excluded. No push, main merge,
 production migration or deployment is authorized by this acceptance.
-Phase 8 has not started.
+Phase 8 subsequently started; see the acceptance checkpoint below.
 
 ## Phase 8 — pilot and release
 
 8.1 Integrated access/action matrix and existing analytics/finance regressions.
+    Technical validation completed locally and accepted by the owner:
+    [validation results and real-client pilot checklist](VALIDATION_PHASE_8_1.md).
 8.2 One-studio local/pilot walkthrough; deliberate case selection, no historic flood.
+    Accepted after the owner tested real cases, interactions and a weekly import.
 8.3 Backups, migrations, release sequence, feature enablement and recovery runbook.
 8.4 Frontdesk/manager guides; explicit approval before main merge/push/deployment.
 
 Each numbered subphase has its own owner acceptance/start gate, not only each phase.
 
-### Proposed next start gate: Phase 8.1
+### Phase 8.1 — authorized and validated locally
 
 Review the integrated access/action matrix against the accepted feature branches,
 using isolated local databases and a clean checkout when needed to exclude unrelated
@@ -256,4 +259,65 @@ modes; client profiles, histories and money visibility; creation/contact/respons
 scheduling/closure/reopening; and attempts to access unauthorized studios or actions.
 Run existing analytics and finance regressions against the release candidate.
 Produce a concise Spanish acceptance checklist with concrete expected results.
-Report any remaining issues before proceeding. Await explicit approval to start 8.1.
+Report any remaining issues before proceeding. The owner explicitly authorized these tests.
+The validation report records results, the retired planner-suite skip and full-project
+lint warnings. Await acceptance before advancing. The owner requested real clients
+and their usual account for the next pilot; no additional demo accounts or clients
+are to be created in the working application. Temporary automated test fixtures are
+isolated and discarded. The proposed next scenario is case/interactions creation
+followed by a new weekly report import in the local working copy.
+
+### Additional corrections following the real-client pilot
+
+The owner reported the real-case/interactions/new-week import scenario worked and
+requested attendance evidence for missed/cancelled bookings, quieter shared cards,
+case-reason filters, and independent column scrolling with visible headings.
+Implemented and validated locally; await acceptance of this correction batch before
+advancing. See the final section of `CLIENTS_PAGE_CORRECTION.md`. No additional demo
+accounts or clients were introduced into the working app.
+
+Active-case Status changed filter and card badges were explicitly approved for
+implementation. The read-only, bulk responsible-studio comparison is implemented;
+original reasons and manual closure are preserved. Validation and owner review
+steps are appended to `CLIENTS_PAGE_CORRECTION.md`. Await acceptance of the current
+correction batch before committing or advancing the release steps.
+
+The owner additionally authorized an audited Update follow-up reason action for
+non-purchase status changes. Implemented and validated locally with migration
+`crm.0006`: separate working reason, immutable opening reference, reviewed badge
+baseline, existing management rights and source/revision safeguards. Await owner
+acceptance of the correction batch. Real-data write verification used a separate
+private copy; working cases remain for the owner's review.
+
+Correction awaiting review: reason updates now require the dedicated user/group `can_update_followup_reason` capability, independent of contact and scheduling privileges. Existing studio visibility, original reason history and colleague explanation rules remain enforced. Local migration 0025 applied after backup.
+
+Phase 8 final corrections awaiting user acceptance: independent Schedule/Data/Manual visibility, group-based permission editing in user forms, preservation of historical individual grants via assigned groups, and corrected users-table pagination. Local migrations 0026–0027 applied after backup. Verification: 34 focused backend tests (4 PostgreSQL-only skips), migration preservation test and 124 frontend tests passed; lint has only existing MainPage hook warnings. Phase 8 closure awaits review.
+
+
+## Phase 8 local acceptance checkpoint
+
+The owner accepted the final edit-user fix and requested closure of phase 8's local
+implementation and testing work. All pilot corrections listed above are accepted,
+including missed/cancelled attendance evidence, shared-mode card cleanup, reason
+filters, column scrolling, status-change badges, audited reason updates and their
+dedicated permission, section visibility, group membership-based permission editing,
+and corrected user pagination. The final user-loading regression is fixed; 125
+frontend tests and targeted lint pass. Backend validation results above retain their
+stated scope and skips; the full regression suite preceded the final UI/access
+migration refinements, which have focused tests and migration-preservation checks.
+
+This checkpoint closes local development/pilot review. It does not certify release
+steps 8.3 and 8.4 as completed. Remaining work, to be discussed and authorized:
+
+1. Prepare a production release/recovery runbook: database backup and restore,
+   migration order and PostgreSQL rehearsal, environment configuration, deployment
+   sequence, smoke checks and recovery after new interactions have been recorded.
+2. Review real group memberships, migrated individual-grant groups, studio scope,
+   new section grants and shared-mode settings before enabling ordinary staff.
+3. Update concise Spanish frontdesk/manager guidance for the final interface.
+4. Review the final feature-branch candidate, exclude unrelated finance changes,
+   rerun release checks on the final candidate, then obtain explicit authorization
+   for main merge, push and deployment. Production remains untouched.
+
+Accepted changes are recorded as local feature-branch milestone commits. No new
+feature phase has been authorized by this acceptance.

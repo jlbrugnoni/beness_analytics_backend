@@ -10,10 +10,10 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from core_data.access import authorized_studios, scoped_site_navigation_for_user, user_has_capability
-from core_data.models import AttendanceVisit, SaleLine, ServicePurchase, Site
+from core_data.models import AttendanceVisit, Client, SaleLine, ServicePurchase, Site
 from core_data.request_scope import scoped_clients, scope_queryset
 from .classification import membership_transition, post_expiration_activity
-from .models import MembershipMonthStatus
+from .models import ClientStudioMonthlyMetric, MembershipMonthStatus
 
 CATEGORIES = ('retained_member', 'new_member', 'reactivated_member', 'not_renewed',
               'retained_non_member', 'new_non_member', 'abandoned_non_member',
@@ -269,15 +269,16 @@ def build_monthly_clients(request, *, today=None, client_id=None, month=None):
     pages = (count + size - 1) // size
     offset = (page - 1) * size
     page_rows = filtered[offset:offset + size]
-    history = visits_qs.filter(client_id__in=[row['client_id'] for row in page_rows], no_show=False, late_cancel=False).annotate(
+    history = visits_qs.filter(client_id__in=[row['client_id'] for row in page_rows]).annotate(
         history_rank=Window(expression=RowNumber(), partition_by=[F('client_id')],
                             order_by=[F('visit_date').desc(), F('visit_time_raw').desc(), F('id').desc()])
     ).filter(history_rank__lte=10).order_by('client_id', '-visit_date', '-visit_time_raw', '-id').values(
-        'id', 'client_id', 'visit_date', 'visit_time_raw', 'pricing_option__name', 'visit_studio_id', 'visit_studio__name')
+        'id', 'client_id', 'visit_date', 'visit_time_raw', 'pricing_option__name', 'visit_studio_id', 'visit_studio__name', 'no_show', 'late_cancel')
     history_by_client = _group(history)
     for row in page_rows:
         row['latest_imported_facts']['recent_attendance'] = [
             {'id': visit['id'], 'date': iso(visit['visit_date']), 'time': visit['visit_time_raw'],
+             'outcome': 'no_show' if visit['no_show'] else 'late_cancel' if visit['late_cancel'] else 'attended',
              'service': visit['pricing_option__name'], 'studio_id': visit['visit_studio_id'], 'studio': visit['visit_studio__name']}
             for visit in history_by_client[row['client_id']]]
     return {'schema_version': 1,
@@ -304,6 +305,49 @@ def build_monthly_clients(request, *, today=None, client_id=None, month=None):
 def _sales_totals(queryset, start, end):
     from django.db.models import Sum
     return queryset.filter(sale_date__range=(start, end)).values('client_id').annotate(total=Sum('paid_total'))
+
+
+def studio_classifications(pairs,studios,days):
+    """Internal bulk projection for already-authorized (client, studio) pairs.
+
+    Reuse the exact monthly classifier without history DTOs, money totals, or
+    per-client queries. Callers supply studios obtained from authorized_studios.
+    """
+    wanted={(client_id,studio_id) for client_id,studio_id in pairs if studio_id in days}
+    if not wanted:return {}
+    studio_ids={studio.pk for studio in studios} & {pair[1] for pair in wanted}
+    client_ids={pair[0] for pair in wanted}
+    clients={row['id']:row for row in Client.objects.filter(pk__in=client_ids).values(
+        'id','site_id','site__name','site__country_code','name','mindbody_id','email','phone')}
+    purchases=list(ServicePurchase.objects.filter(client_id__in=client_ids,studio_id__in=studio_ids,
+        client__site_id=F('site_id'),studio__site_id=F('site_id')).order_by('sale_date','id').values(*PURCHASE_FIELDS))
+    visits=list(AttendanceVisit.objects.filter(client_id__in=client_ids,visit_studio_id__in=studio_ids,is_active=True,
+        client__site_id=F('site_id'),visit_studio__site_id=F('site_id')).order_by('visit_date','id').values(*VISIT_FIELDS))
+    snapshots=list(MembershipMonthStatus.objects.filter(studio_id__in=studio_ids,client_id__in=client_ids,
+        client__site_id=F('site_id'),studio__site_id=F('site_id')).values(
+            'id','client_id','studio_id','month','status','membership_days','previous_membership_days','source_purchase_id'))
+    purchase_groups=defaultdict(list);visit_groups=defaultdict(list)
+    for row in purchases:purchase_groups[(row['client_id'],row['studio_id'])].append(row)
+    for row in visits:visit_groups[(row['client_id'],row['visit_studio_id'])].append(row)
+    snapshot_groups={(row['client_id'],row['studio_id']):row for row in snapshots
+        if row['month']==days[row['studio_id']].replace(day=1)}
+    available=set(purchase_groups)|set(visit_groups)|{(r['client_id'],r['studio_id']) for r in snapshots}
+    # Match studio-scoped profile availability, including historical metrics or
+    # general sales, without exposing their amounts or needing per-client checks.
+    sales_pairs=SaleLine.objects.filter(client_id__in=client_ids,studio_id__in=studio_ids,
+        client__site_id=F('site_id'),studio__site_id=F('site_id')).values_list('client_id','studio_id')
+    metric_pairs=ClientStudioMonthlyMetric.objects.filter(client_id__in=client_ids,studio_id__in=studio_ids,
+        client__site_id=F('site_id'),studio__site_id=F('site_id')).values_list('client_id','studio_id')
+    available.update(sales_pairs.order_by().union(metric_pairs.order_by()))
+    result={}
+    for key in wanted:
+        client_id,studio_id=key
+        if studio_id not in studio_ids or client_id not in clients or key not in available:continue
+        day=days[studio_id];month=day.replace(day=1);items=purchase_groups[key]
+        row=_client_row(clients[client_id],items,visit_groups[key],snapshot_groups.get(key),
+            {p['id']:p for p in items},None,ZERO,month,shift_month(month,-1),month_end(month),day,False)
+        result[key]=row
+    return result
 
 
 def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attendance, sales_total,

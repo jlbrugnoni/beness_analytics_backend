@@ -86,4 +86,6 @@ def lock_workflow_studios(kwargs):
     if 'case_id' in kwargs:
         studio=FollowUpCase.objects.filter(pk=identifier(kwargs['case_id'],'case_id')).values_list('responsible_studio_id',flat=True).first()
         if studio:ids.append(studio)
-    list(Studio.objects.filter(pk__in=ids).order_by('pk').select_for_update().values_list('pk',flat=True))
+    # Serialize workflow changes without blocking imports' foreign-key KEY SHARE
+    # checks on Studio. FOR UPDATE can deadlock with an import holding Client.
+    list(Studio.objects.filter(pk__in=ids).order_by('pk').select_for_update(no_key=True).values_list('pk',flat=True))

@@ -45,6 +45,7 @@ def _case_dto(case,plans,context_studios,restricted):
         'next_contact':{'date':plan.scheduled_date.isoformat(),'time':plan.scheduled_time.isoformat(timespec='minutes') if plan.scheduled_time else None} if plan else None,
         'review_date':case.review_date.isoformat() if case.status in ('awaiting_confirmation','restricted_review') and case.review_date else None,
         'opening_context_available':context_available,'primary_reason':case.primary_reason if context_available else None,
+        'followup_reason':case.effective_reason if context_available else None,
         'opening_month':case.opening_month.strftime('%Y-%m') if context_available else None,
         'restriction_active':restricted,
         'closure_outcome':case.closure_outcome if case.status=='closed' else None,

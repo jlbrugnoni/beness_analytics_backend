@@ -46,7 +46,9 @@ def contact_context(request,case_id):
     from .evidence import evidence_state
     initial['needs_refresh']=initial['version']!=freshness(request)['version']
     from .replies import pending_context
-    return {'pending_replies':pending_context(request,case),'reopening':reopen_context(request,case),'completion':{'closed_at':summary['closed_at'],'closed_by':person(case.closed_by) if case.closed_by_id else None,'note':case.closure_note if has(request.user,'can_view_client_interactions') else None},'freshness':initial,'closure_evidence':evidence_state(request,case),'purchase_review':review,'case':summary,'comparison':comparison,'closure':closure,'resolution':resolution,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
+    from .reason_updates import reason_update_context
+    reason_update=reason_update_context(request,case,comparison,resolution,summary['restriction_active'])
+    return {'reason_update':reason_update,'pending_replies':pending_context(request,case),'reopening':reopen_context(request,case),'completion':{'closed_at':summary['closed_at'],'closed_by':person(case.closed_by) if case.closed_by_id else None,'note':case.closure_note if has(request.user,'can_view_client_interactions') else None},'freshness':initial,'closure_evidence':evidence_state(request,case),'purchase_review':review,'case':summary,'comparison':comparison,'closure':closure,'resolution':resolution,'phone':case.client.phone,'email':case.client.email,'timezone':str(studio_timezone(case.responsible_studio)),
         'owner_eligible':contact_eligible(case.assigned_to,case.responsible_studio) if case.assigned_to_id and not shared else None,
         'today':today.isoformat(),'now':timezone.now().isoformat(),'can_view_money':has(request.user,'can_view_money'),
         'can_view_history':has(request.user,'can_view_client_interactions'),
@@ -87,7 +89,9 @@ def _client_history_data(request,client_id,site_id):
             resolution=getattr(item,'reply_resolution',None)
             dto.update(interaction_state=item.interaction_state,
                 response={'outcome':resolution.outcome,'notes':resolution.response_notes,'completed_at':resolution.completed_at.isoformat(),'completed_by':person(resolution.completed_by)} if resolution else None)
-        if kind!='contacts':dto.update(actor=person(item.actor),occurred_at=item.occurred_at.isoformat(),event=item.event,notes=item.note)
+        if kind!='contacts':
+            dto.update(actor=person(item.actor),occurred_at=item.occurred_at.isoformat(),event=item.event,notes=item.note)
+            if item.event=='reason_updated':dto['reason_change']={'from':item.before.get('reason'),'to':item.after.get('reason')}
         results.append(dto)
     return {'kind':kind,'count':count,'page':page,'has_next':page*size<count,'results':results}
 

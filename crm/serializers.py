@@ -201,3 +201,19 @@ class ContactReplySerializer(serializers.Serializer):
 
     def service_payload(self):
         return {key:value for key,value in self.validated_data.items() if key!='request_id'}
+
+
+class ReasonUpdateSerializer(serializers.Serializer):
+    request_id=serializers.UUIDField()
+    expected_revision=serializers.IntegerField(min_value=1,max_value=2**63-1)
+    target_reason=serializers.ChoiceField(choices=['trial','not_renewed_attending_paid','not_renewed_attending_unpaid','not_renewed_inactive','not_renewed_unknown','new_non_member','retained_non_member','abandoned_non_member','returning_other_non_member','new_member','retained_member','reactivated_member','other'])
+    source_version=serializers.RegexField(r'^[0-9a-f]{64}$')
+    note=serializers.CharField(required=False,allow_blank=True,max_length=10000,default='')
+
+    def to_internal_value(self,data):
+        if not isinstance(data,Mapping):raise serializers.ValidationError('Provide a reason-update object.')
+        unknown=set(data)-set(self.fields)
+        if unknown:raise serializers.ValidationError({key:'This field is not accepted.' for key in sorted(unknown)})
+        return super().to_internal_value(data)
+
+    def service_payload(self):return {key:value for key,value in self.validated_data.items() if key!='request_id'}

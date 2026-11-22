@@ -448,17 +448,18 @@ class MonthlyClientOverviewTests(TestCase):
         self.assertEqual(response.data['current_follow_up']['availability'],'not_permitted')
         self.assertIsNone(response.data['current_follow_up']['case'])
 
-    def test_recent_attendance_is_ten_actual_visits_across_history_in_scope(self):
+    def test_recent_attendance_includes_ten_class_records_with_outcomes_in_scope(self):
         client=self.make_client()
         visits=[self.visit(client,date(2026,8,day)) for day in range(1,13)]
         self.visit(client,date(2026,11,10),studio=self.b)
-        self.visit(client,date(2026,11,11),no_show=True)
-        self.visit(client,date(2026,11,12),late_cancel=True)
+        missed=self.visit(client,date(2026,11,11),no_show=True)
+        cancelled=self.visit(client,date(2026,11,12),late_cancel=True)
         inactive=self.visit(client,date(2026,11,13))
         inactive.is_active=False
         inactive.save()
         history=self.rows()[client.pk]['latest_imported_facts']['recent_attendance']
-        self.assertEqual([v['id'] for v in history],[v.pk for v in reversed(visits[-10:])])
+        self.assertEqual([v['id'] for v in history],[cancelled.pk,missed.pk,*[v.pk for v in reversed(visits[-8:])]])
+        self.assertEqual([v['outcome'] for v in history],['late_cancel','no_show',*['attended']*8])
         self.assertEqual(history[0]['time'],'08:00')
         self.assertEqual(history[0]['service'],self.pack.name)
         self.assertEqual(history[0]['studio_id'],self.a.pk)

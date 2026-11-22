@@ -402,3 +402,34 @@ def contact_reply_request_view(request,case_id,request_id):
     if receipt:result['replayed']=True
     response=Response(result,status=200 if receipt else 202)
     response['Cache-Control']='private, no-store';return response
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def reason_update_view(request,case_id):
+    from .contacts import selected_case
+    from .reason_updates import reason_update_receipt,reason_update_ack
+    from .serializers import ReasonUpdateSerializer
+    from .services import update_followup_reason,Conflict
+    require(request.user, 'can_update_followup_reason')
+    validate_requested_scope(request);selected_case(request,case_id)
+    serializer=ReasonUpdateSerializer(data=request.data);serializer.is_valid(raise_exception=True)
+    key=serializer.validated_data['request_id'];payload=serializer.service_payload()
+    try:
+        saved=update_followup_reason(request_id=key,actor=request.user,case_id=case_id,**payload)
+        receipt=reason_update_receipt(request,case_id,key,payload)
+        response=Response({**reason_update_ack(request,receipt),'replayed':getattr(saved,'_crm_replayed',False)})
+    except Conflict as error:response=Response({'code':error.get_codes(),'detail':str(error.detail)},status=409)
+    response['Cache-Control']='private, no-store';return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def reason_update_request_view(request,case_id,request_id):
+    from .reason_updates import reason_update_receipt,reason_update_ack
+    require(request.user, 'can_update_followup_reason')
+    validate_requested_scope(request)
+    receipt=reason_update_receipt(request,case_id,request_id)
+    result={**reason_update_ack(request,receipt),'replayed':True} if receipt else {'state':'unconfirmed'}
+    response=Response(result,status=200 if receipt else 202)
+    response['Cache-Control']='private, no-store';return response

@@ -133,3 +133,18 @@ class ContactApiTests(WorkflowFixtures,TestCase):
         for index in range(21):FollowUpAuditEntry.objects.create(case=self.case,studio=self.a,actor=self.manager,event='assigned',note=f'Change {index}')
         first=self.history(kind='events');second=self.history(kind='events',page='2')
         self.assertEqual(len(first.data['results']),20);self.assertTrue(first.data['has_next']);self.assertGreater(len(second.data['results']),0)
+
+    def test_contact_and_profile_attendance_show_no_shows_and_late_cancellations(self):
+        from datetime import date
+        from core_data.models import AttendanceVisit
+        for index,flags in enumerate([{'no_show':True},{'late_cancel':True}]):
+            AttendanceVisit.objects.create(site=self.site,visit_studio=self.a,client=self.client,pricing_option=self.pack,
+                visit_date=date(2026,11,18+index),visit_time_raw='10:00',natural_key=f'contact-missed-{index}',
+                current_row_hash=f'contact-missed-{index}',**flags)
+        self.api.force_authenticate(self.owner)
+        response=self.api.get(reverse('crm-contact-context',args=[self.case.pk]),{'studio':self.a.pk})
+        self.assertEqual(response.status_code,200,response.data)
+        self.assertEqual([row['outcome'] for row in response.data['current']['attendance'][:2]],['late_cancel','no_show'])
+        response=self.api.get(reverse('analytics-client-history',args=[self.client.pk]),{'type':'attendance','studio':self.a.pk})
+        self.assertEqual(response.status_code,200,response.data)
+        self.assertEqual([row['outcome'] for row in response.data['results'][:2]],['late_cancel','no_show'])

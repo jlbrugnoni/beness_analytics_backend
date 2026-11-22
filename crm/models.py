@@ -90,6 +90,10 @@ class FollowUpCase(ValidatedModel):
     assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='assigned_followup_cases')
     status = models.CharField(max_length=24, choices=Status.choices, default=Status.OPEN)
     primary_reason = models.CharField(max_length=40, choices=Reason.choices)
+    working_reason = models.CharField(max_length=40, choices=Reason.choices, blank=True, default='')
+    reason_updated_at = models.DateTimeField(null=True, blank=True)
+    reason_updated_by = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name='updated_followup_reasons')
+    reason_updated_studio = models.ForeignKey('core_data.Studio',on_delete=models.PROTECT,null=True,blank=True,related_name='updated_followup_reasons')
     opening_month = models.DateField()
     opening_snapshot = models.JSONField(default=dict, blank=True)
     opening_note = models.TextField(blank=True)
@@ -114,6 +118,8 @@ class FollowUpCase(ValidatedModel):
             models.UniqueConstraint(fields=['client', 'site'], condition=~Q(status='closed'), name='crm_one_active_client_site'),
             models.CheckConstraint(check=Q(status__in=['open', 'awaiting_confirmation', 'restricted_review', 'closed']), name='crm_case_status_valid'),
             models.CheckConstraint(check=Q(primary_reason__in=['trial','not_renewed_attending_paid','not_renewed_attending_unpaid','not_renewed_inactive','not_renewed_unknown','new_non_member','retained_non_member','abandoned_non_member','returning_other_non_member','new_member','retained_member','reactivated_member','other']), name='crm_case_reason_valid'),
+            models.CheckConstraint(check=Q(working_reason='') | Q(working_reason__in=['trial','not_renewed_attending_paid','not_renewed_attending_unpaid','not_renewed_inactive','not_renewed_unknown','new_non_member','retained_non_member','abandoned_non_member','returning_other_non_member','new_member','retained_member','reactivated_member','other']),name='crm_working_reason_valid'),
+            models.CheckConstraint(check=Q(working_reason='',reason_updated_at__isnull=True,reason_updated_by__isnull=True,reason_updated_studio__isnull=True) | (~Q(working_reason='') & Q(reason_updated_at__isnull=False,reason_updated_by__isnull=False,reason_updated_studio__isnull=False)),name='crm_reason_review_consistent'),
             models.CheckConstraint(check=Q(closure_outcome__in=['','purchased_renewed','followup_completed','not_interested','unable_to_contact','created_by_mistake','do_not_contact']), name='crm_case_outcome_valid'),
             models.CheckConstraint(check=Q(revision__gte=1), name='crm_case_revision_positive'),
             models.CheckConstraint(check=Q(opening_month__day=1), name='crm_case_month_start'),
@@ -124,10 +130,15 @@ class FollowUpCase(ValidatedModel):
         ]
         indexes = [models.Index(fields=['responsible_studio', 'status', 'assigned_to'], name='crm_case_studio_owner'), models.Index(fields=['status', 'review_date'], name='crm_case_review_due')]
 
+    @property
+    def effective_reason(self):
+        return self.working_reason if self.working_reason and self.reason_updated_studio_id==self.responsible_studio_id else self.primary_reason
+
     def clean(self):
         errors = {}
         same_site(self, errors, 'client', self.site_id)
         same_site(self, errors, 'responsible_studio', self.site_id)
+        same_site(self, errors, 'reason_updated_studio', self.site_id)
         if self.opening_month and self.opening_month.day != 1:
             errors['opening_month'] = 'Use the first day of the reference month.'
         if not isinstance(self.opening_snapshot, dict):
@@ -337,6 +348,7 @@ class FollowUpAuditEntry(ValidatedModel):
         RESCHEDULED = 'rescheduled', 'Contact rescheduled'
         CONTACT_RECORDED = 'contact_recorded', 'Contact recorded'
         REPLY_COMPLETED = 'reply_completed', 'Reply completed'
+        REASON_UPDATED = 'reason_updated', 'Follow-up reason updated'
         AWAITING_CONFIRMATION = 'awaiting_confirmation', 'Awaiting purchase confirmation'
         REVIEW_CHANGED = 'review_changed', 'Internal review changed'
         OUTREACH_RESUMED = 'outreach_resumed', 'Outreach resumed'
@@ -359,7 +371,7 @@ class FollowUpAuditEntry(ValidatedModel):
 
     class Meta:
         ordering = ['occurred_at', 'id']
-        constraints = [models.CheckConstraint(check=Q(event__in=['created','claimed','assigned','transferred','scheduled','rescheduled','contact_recorded','reply_completed','awaiting_confirmation','review_changed','outreach_resumed','closed','reopened','restriction_set','restriction_removed']), name='crm_audit_event_valid')]
+        constraints = [models.CheckConstraint(check=Q(event__in=['created','claimed','assigned','transferred','scheduled','rescheduled','contact_recorded','reply_completed','reason_updated','awaiting_confirmation','review_changed','outreach_resumed','closed','reopened','restriction_set','restriction_removed']), name='crm_audit_event_valid')]
 
     def clean(self):
         errors = {}

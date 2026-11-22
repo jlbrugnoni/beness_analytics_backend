@@ -48,6 +48,14 @@ class CapabilityRuleTests(SimpleTestCase):
             self.assertTrue(effective[name])
             self.assertFalse(effective['can_contact_clients'])
 
+    def test_reason_update_requires_case_read_but_not_contact(self):
+        flag='can_update_followup_reason'
+        self.assertFalse(evaluate_capabilities({flag:True})[0][flag])
+        effective,_=evaluate_capabilities({**READ,flag:True})
+        self.assertTrue(effective[flag])
+        self.assertFalse(effective['can_contact_clients'])
+        self.assertFalse(effective['can_manage_other_case_activities'])
+
     def test_money_and_export_dependencies(self):
         effective, blocked = evaluate_capabilities({'can_view_revenue_dashboard': True, 'can_export_client_data': True})
         self.assertFalse(effective['can_view_revenue_dashboard'])

@@ -76,7 +76,7 @@ def _authorize_replay(actor, receipt, kwargs):
         'resolve_contact_reply': 'can_contact_clients', 'record_contact': 'can_contact_clients', 'reopen_case': 'can_reopen_followup_cases',
         'set_do_not_contact': 'can_contact_clients', 'remove_do_not_contact': 'can_remove_do_not_contact',
     }
-    if action not in set(required) | {'schedule_contact','reschedule_review','resume_outreach','report_purchase','close_case','review_reported_purchase'}:
+    if action not in set(required) | {'schedule_contact','reschedule_review','resume_outreach','report_purchase','close_case','review_reported_purchase','update_followup_reason'}:
         raise PermissionDenied('No replay policy is defined for this action.')
     if action in required:
         require(actor, required[action])
@@ -88,6 +88,8 @@ def _authorize_replay(actor, receipt, kwargs):
             raise NotFound('Follow-up case not found.')
         if action in ('schedule_contact', 'reschedule_review', 'resume_outreach', 'report_purchase', 'review_reported_purchase'):
             _schedule_right(actor, result, kwargs.get('change_note', kwargs.get('note', '')))
+        if action == 'update_followup_reason':
+            _reason_update_right(actor, result, kwargs.get('note', ''))
         if action in ('record_contact','resolve_contact_reply') and result.assigned_to_id != actor.pk and not is_shared(result.responsible_studio):
             require(actor, 'can_record_other_case_interactions')
         if action == 'resolve_contact_reply':
@@ -228,6 +230,13 @@ def _active(case):
         raise ValidationError('Reopen the closed case before changing its work.')
 
 
+def _reason_update_right(actor, case, note):
+    from .workflow import is_shared
+    require(actor, 'can_update_followup_reason')
+    if not is_shared(case.responsible_studio) and case.assigned_to_id != actor.pk:
+        _note(note, 'note')
+
+
 def _schedule_right(actor, case, note):
     from .workflow import is_shared
     if (is_shared(case.responsible_studio) or case.assigned_to_id == actor.pk) and has(actor, 'can_contact_clients'):
@@ -259,7 +268,7 @@ def _finish(case):
     case.full_clean()
     fields = ('responsible_studio_id','assigned_to_id','status','review_date','purchase_report_note',
         'purchase_reported_at','purchase_reported_by_id','closure_outcome','closure_note','closing_purchase_id','closing_evidence',
-        'closed_at','closed_by_id','revision','updated_at')
+        'closed_at','closed_by_id','working_reason','reason_updated_at','reason_updated_by_id','reason_updated_studio_id','revision','updated_at')
     if FollowUpCase.objects.filter(pk=case.pk,revision=previous).update(**{field:getattr(case,field) for field in fields}) != 1:
         raise Conflict()
     return case
@@ -787,4 +796,23 @@ def resolve_contact_reply(*, actor, case_id, activity_id, outcome, response_note
         _restrict(actor,case.client,case.responsible_studio,notes)
         case.refresh_from_db()
         return case
+    return _finish(case)
+
+
+@operation
+def update_followup_reason(*,actor,case_id,target_reason,source_version,note='',expected_revision=None):
+    case=_lock_case(actor,case_id,expected_revision)
+    _reason_update_right(actor,case,note)
+    from .contacts import contact_context
+    from .freshness import freshness
+    request=SimpleNamespace(user=actor,query_params={'site':str(case.site_id),'studio':str(case.responsible_studio_id)})
+    if freshness(request)['version']!=source_version:raise Conflict('Imported information changed. Refresh before updating the reason.')
+    context=contact_context(request,case.pk);review=context['reason_update']
+    if not review['eligible']:raise ValidationError('Review the current status and any purchase evidence before updating the reason.')
+    if target_reason!=review['target_reason']:raise Conflict('The current client classification changed. Refresh before updating the reason.')
+    if freshness(request)['version']!=source_version:raise Conflict('Imported information changed during review. Refresh the case.')
+    before=case.effective_reason
+    case.working_reason=target_reason;case.reason_updated_at=timezone.now();case.reason_updated_by=actor;case.reason_updated_studio=case.responsible_studio
+    _event(actor,case,'reason_updated',note=_note(note,required=False),before={'reason':before},
+        after={'reason':target_reason,'original_reason':case.primary_reason,'month':review['month'],'source_version':source_version})
     return _finish(case)

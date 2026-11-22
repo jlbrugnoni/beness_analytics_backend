@@ -11,6 +11,10 @@ FINANCE_CAPABILITIES = (
 )
 
 CLIENT_CAPABILITIES = (
+    'can_view_schedule',
+    'can_view_data',
+    'can_view_manual',
+
     'can_view_client_dashboard',
     'can_view_client_profiles',
     'can_export_client_data',
@@ -45,6 +49,7 @@ CRM_CAPABILITIES = (
     'can_close_do_not_contact_cases',
     'can_remove_do_not_contact',
     'can_view_cross_studio_confirmation',
+    'can_update_followup_reason',
     'can_manage_followup_settings',
 )
 
@@ -61,6 +66,7 @@ CAPABILITY_REQUIREMENTS = {'can_export_client_data': {'all_of': ['can_view_clien
  'can_view_other_cases': {'all_of': ['can_view_followup_cases'], 'any_of': []},
  'can_record_other_case_interactions': {'all_of': ['can_contact_clients', 'can_view_other_cases'],
                                         'any_of': []},
+ 'can_update_followup_reason': {'all_of': ['can_view_followup_cases'], 'any_of': []},
  'can_manage_other_case_activities': {'all_of': ['can_view_other_cases'], 'any_of': []},
  'can_create_followup_cases': {'all_of': ['can_view_client_dashboard', 'can_view_followup_cases'],
                                'any_of': []},

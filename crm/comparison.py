@@ -32,6 +32,10 @@ def membership_validity(purchase,today):
     return 'expired' if expiry<today.isoformat() else 'valid'
 
 
+def classification_reason(row):
+    return row['category'] if row['category']!='not_renewed' else 'not_renewed_'+(row['membership']['not_renewed_activity']['status'] or 'unknown')
+
+
 def comparison_data(request,case,summary,selected_row,today):
     studios={studio.pk:studio for studio in _selected_studios(request)}
     snapshot=case.opening_snapshot if isinstance(case.opening_snapshot,dict) else {}
@@ -61,7 +65,7 @@ def comparison_data(request,case,summary,selected_row,today):
         ).filter(Q(quantity__gt=0)|Q(quantity=0,total_amount__gt=0)).order_by('-sale_date','-pk').values(*PURCHASE_FIELDS).first()
     latest=None
     if row:
-        reason=row['category'] if row['category']!='not_renewed' else 'not_renewed_'+(row['membership']['not_renewed_activity']['status'] or 'unknown')
+        reason=classification_reason(row)
         source=row['membership']['source_purchase']
         latest={'reason':reason,'category':row['category'],'month':today.strftime('%Y-%m'),'as_of_date':today.isoformat(),
             'studio':{'id':case.responsible_studio_id,'name':case.responsible_studio.name},'currency':row['selected_month']['currency'],'provisional':row['is_provisional'],
@@ -71,8 +75,8 @@ def comparison_data(request,case,summary,selected_row,today):
             'trial_attendance_date':trial_day.isoformat() if trial_day else None,
             'latest_purchase':purchase_fact(purchase,has(request.user,'can_view_money'))}
     comparable=visible and origin==case.responsible_studio_id and latest is not None
-    state='opening_unavailable' if not visible else 'current_unavailable' if not latest else 'different_studios' if origin!=case.responsible_studio_id else 'same_category' if case.primary_reason==latest['reason'] else 'different_category'
-    flags={'classification_changed':case.primary_reason!=latest['reason'] if comparable else None,'membership_reference_changed':None,'purchase_reference_changed':None}
+    state='opening_unavailable' if not visible else 'current_unavailable' if not latest else 'different_studios' if origin!=case.responsible_studio_id else 'same_category' if case.effective_reason==latest['reason'] else 'different_category'
+    flags={'classification_changed':case.effective_reason!=latest['reason'] if comparable else None,'opening_classification_changed':case.primary_reason!=latest['reason'] if comparable else None,'membership_reference_changed':None,'purchase_reference_changed':None}
     if comparable and opening['facts_captured']:
         if ('source_membership_purchase_id' in snapshot and 'membership_expiration_date' in snapshot
                 and (snapshot['source_membership_purchase_id'] is None or type(snapshot['source_membership_purchase_id']) is int and snapshot['source_membership_purchase_id']>0)
@@ -83,6 +87,6 @@ def comparison_data(request,case,summary,selected_row,today):
                 flags['membership_reference_changed']=(snapshot['source_membership_purchase_id']!=(source['id'] if source else None) or saved_day(snapshot['membership_expiration_date'])!=(source['expiration_date'] if source else None))
         if 'latest_non_trial_purchase_id' in snapshot and (snapshot['latest_non_trial_purchase_id'] is None or type(snapshot['latest_non_trial_purchase_id']) is int and snapshot['latest_non_trial_purchase_id']>0):
             flags['purchase_reference_changed']=snapshot['latest_non_trial_purchase_id']!=(purchase['id'] if purchase else None)
-    return {'opening_available':visible,'opening':opening,'latest':latest,'state':state,'same_studio':visible and origin==case.responsible_studio_id,
+    return {'followup_reason':case.effective_reason if visible else None,'reason_reviewed_at':case.reason_updated_at.isoformat() if visible and case.reason_updated_at and case.reason_updated_studio_id==case.responsible_studio_id else None,'opening_available':visible,'opening':opening,'latest':latest,'state':state,'same_studio':visible and origin==case.responsible_studio_id,
         'different_months':case.opening_month.strftime('%Y-%m')!=latest['month'] if visible and latest else None,
         'changes':flags,'classification_scope':'responsible_studio','does_not_resolve_case':True}

@@ -96,6 +96,10 @@ class GroupAccessProfile(models.Model):
     can_close_do_not_contact_cases = models.BooleanField(default=False)
     can_remove_do_not_contact = models.BooleanField(default=False)
     can_view_cross_studio_confirmation = models.BooleanField(default=False)
+    can_view_schedule = models.BooleanField(default=False)
+    can_view_data = models.BooleanField(default=False)
+    can_view_manual = models.BooleanField(default=False)
+    can_update_followup_reason = models.BooleanField(default=False)
     can_manage_followup_settings = models.BooleanField(default=False)
 
     def __str__(self):
@@ -161,6 +165,10 @@ class UserAccessProfile(models.Model):
     can_close_do_not_contact_cases = models.BooleanField(default=False)
     can_remove_do_not_contact = models.BooleanField(default=False)
     can_view_cross_studio_confirmation = models.BooleanField(default=False)
+    can_view_schedule = models.BooleanField(default=False)
+    can_view_data = models.BooleanField(default=False)
+    can_view_manual = models.BooleanField(default=False)
+    can_update_followup_reason = models.BooleanField(default=False)
     can_manage_followup_settings = models.BooleanField(default=False)
 
     def __str__(self):

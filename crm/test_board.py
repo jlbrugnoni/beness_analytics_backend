@@ -190,9 +190,10 @@ class BoardTests(WorkflowFixtures,TestCase):
         models=(FollowUpCase,FollowUpActivity,FollowUpAuditEntry,ClientContactRestriction,WorkflowReceipt,ContactRestrictionAssertion)
         before=[m.objects.count() for m in models]
         with CaptureQueriesContext(connection) as large:board_data(request)
-        self.assertEqual(len(small),len(large));self.assertLess(len(large),37)  # Two fresh permission queries gate private reply metadata.
+        self.assertEqual(len(small),len(large));self.assertLess(len(large),44)  # Six fixed bulk-comparison queries; never per card.
         self.assertEqual(before,[m.objects.count() for m in models])
-        self.assertTrue(all(q['sql'].lstrip().upper().startswith('SELECT') for q in large.captured_queries))
+        # PostgreSQL parenthesizes the branches of a read-only UNION SELECT.
+        self.assertTrue(all(q['sql'].lstrip(' (\t\n').upper().startswith('SELECT') for q in large.captured_queries))
         response=self.all_board();self.assertEqual(response['Cache-Control'],'private, no-store')
         self.api.force_authenticate(self.manager);self.assertEqual(self.api.post(reverse('crm-board'),{}).status_code,405)
 
@@ -241,3 +242,44 @@ class BoardTests(WorkflowFixtures,TestCase):
         self.assertEqual(response.status_code,200,response.data);self.assertEqual(response.data['active_total'],4);self.assertEqual(response.data['count'],4)
         self.assertEqual(len(response.data['results']),2);self.assertEqual(response.data['summary']['today'],4)
         self.assertEqual(before,(FollowUpCase.objects.count(),FollowUpActivity.objects.count(),FollowUpAuditEntry.objects.count(),WorkflowReceipt.objects.count()))
+
+    def test_reason_filter_counts_and_pagination_keep_other_filters(self):
+        trial=self.make();other=self.make(day='2026-11-22')
+        FollowUpCase.objects.filter(pk=other.pk).update(primary_reason='not_renewed_attending_unpaid')
+        response=self.all_board(reason='trial',column='today',page_size=1)
+        self.assertEqual(response.status_code,200,response.data)
+        self.assertEqual(self.ids(response),[trial.pk]);self.assertEqual(response.data['active_total'],1)
+        self.assertEqual(response.data['reason_summary']['total'],2)
+        counts={item['key']:item['count'] for item in response.data['reason_summary']['reasons']}
+        self.assertEqual(counts['trial'],1);self.assertEqual(counts['not_renewed_attending_unpaid'],1)
+        other_response=self.all_board(reason='not_renewed_attending_unpaid',column='upcoming')
+        self.assertEqual(self.ids(other_response),[other.pk])
+        self.assertEqual(self.all_board(reason='invalid').status_code,400)
+        self.assertEqual(self.api.get(reverse('crm-board')+'?ownership=all&reason=trial&reason=other').status_code,400)
+
+    def test_reason_facets_never_reveal_hidden_opening_context(self):
+        case=self.make()
+        services.transfer_case(request_id=uuid4(),actor=self.manager,case_id=case.pk,expected_revision=case.revision,
+            studio_id=self.b.pk,assigned_to_id=None,note='Transfer')
+        visible=self.all_board(studio=self.b.pk,reason='trial')
+        self.assertEqual(visible.data['active_total'],0)
+        counts={item['key']:item['count'] for item in visible.data['reason_summary']['reasons']}
+        self.assertEqual(counts['trial'],0);self.assertEqual(counts['unavailable'],1)
+        hidden=self.all_board(studio=self.b.pk,reason='unavailable')
+        self.assertEqual(self.ids(hidden),[case.pk]);self.assertIsNone(hidden.data['results'][0]['primary_reason'])
+        # Even numeric-looking malformed JSON cannot bypass the DTO's integer check.
+        for malformed in [str(self.b.pk),float(self.b.pk),True,None]:
+            FollowUpCase.objects.filter(pk=case.pk).update(opening_snapshot={'origin_studio_id':malformed})
+            response=self.all_board(studio=self.b.pk,reason='trial')
+            self.assertEqual(response.data['active_total'],0,malformed)
+
+    def test_reason_filter_applies_to_completed_cases(self):
+        case=self.make()
+        services.close_case(request_id=uuid4(),actor=self.manager,case_id=case.pk,expected_revision=case.revision,
+            outcome='followup_completed',note='Complete')
+        self.api.force_authenticate(self.manager)
+        response=self.api.get(reverse('crm-completed'),{'ownership':'all','reason':'trial'})
+        self.assertEqual(response.status_code,200,response.data);self.assertEqual(response.data['count'],1)
+        self.assertEqual(response.data['reason_summary']['total'],1)
+        response=self.api.get(reverse('crm-completed'),{'ownership':'all','reason':'other'})
+        self.assertEqual(response.data['count'],0);self.assertEqual(response.data['reason_summary']['total'],1)
