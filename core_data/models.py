@@ -288,6 +288,9 @@ class ServiceCategory(SiteScopedModel):
 
 
 class PricingOption(SiteScopedModel):
+    PERFORMANCE_KINDS = [('', 'Automatic / review if ambiguous'),
+        ('group_package', 'Group package'), ('group_single', 'Single group class'),
+        ('private', 'Private class or package'), ('massage', 'Massage or massage package')]
     service_category = models.ForeignKey(
         ServiceCategory,
         on_delete=models.SET_NULL,
@@ -297,6 +300,7 @@ class PricingOption(SiteScopedModel):
     )
     track_retention = models.BooleanField(default=False)
     is_trial_class = models.BooleanField(default=False)
+    performance_kind = models.CharField(max_length=20, choices=PERFORMANCE_KINDS, blank=True, default='')
 
 
 class PaymentMethod(SiteScopedModel):
