@@ -9,6 +9,7 @@ from core_data.request_scope import scope_contract, validate_requested_scope
 MONTHLY = ('can_view_monthly_dashboard', 'can_view_revenue_dashboard', 'can_view_retention_dashboard', 'can_view_conversion_dashboard')
 WEEKLY = ('can_view_weekly_dashboard', 'can_view_attendance_dashboard', 'can_view_occupancy_dashboard', 'can_view_conversion_dashboard')
 POLICIES = {
+    'studio_performance_view': ('can_view_monthly_dashboard',),
     'client_monthly_overview_view': ('can_view_client_dashboard',),
     'client_export_view': ('can_export_client_data',),
     'client_directory_view': ('can_view_client_dashboard', 'can_view_client_rankings'),
