@@ -15,8 +15,10 @@ from .access import can_use_finance
 from .configuration import ConfigurationConflict
 from . import bank_posting as ledger
 
+from .expense_tax import ExpenseTaxInput, TAX_FIELDS
 
-class EntryInput(serializers.Serializer):
+
+class EntryInput(ExpenseTaxInput):
     account=serializers.PrimaryKeyRelatedField(queryset=Account.objects.none())
     date=serializers.DateField()
     direction=serializers.ChoiceField(choices=['debit','credit'])
@@ -33,16 +35,29 @@ class EntryInput(serializers.Serializer):
     reviewed=serializers.BooleanField(default=False)
     request_key=serializers.UUIDField(required=False)
     expected_revision=serializers.IntegerField(min_value=1,required=False)
+    expected_expense_tax_default_rate=serializers.DecimalField(max_digits=7,decimal_places=4,allow_null=True,required=False)
 
 
-def entry_values(user,data,account):
+def entry_values(user,data,account,before_tax=None):
     direction=data['direction'];day=data['date']
     source={'bank_date':day.isoformat(),'direction':direction,'amount':f"{data['amount']*(-1 if direction=='debit' else 1):.2f}",
         'currency':account.currency,'description':data['description'],'short_description':'','reference':'','serial':'','balance':None}
-    fields={key:value for key,value in data.items() if key not in ('account','date','direction','amount','request_key','expected_revision')}
+    fields={key:value for key,value in data.items() if key not in ('account','date','direction','amount','request_key','expected_revision','expected_expense_tax_default_rate')}
     if direction=='debit':fields.setdefault('expense_period',day.replace(day=1))
     else:fields.setdefault('operation_date',day)
-    values=validate_assignments(user,account,direction,{},fields)
+    preserved=dict(before_tax or {})
+    if before_tax is None and direction=='debit' and fields.get('movement_kind','expense')=='expense' and not any(k in fields for k in TAX_FIELDS):
+        from .tax_ledger import default_inputs
+        preserved=default_inputs(account.company)
+        if 'expected_expense_tax_default_rate' in data and data['expected_expense_tax_default_rate']!=preserved.get('tax_rate'):
+            raise ConfigurationConflict('The company expense-tax default changed. Reload before creating this entry.')
+    if direction != 'debit' or fields.get('movement_kind','expense') != 'expense':
+        preserved={}
+    elif 'tax_mode' in fields and fields['tax_mode'] != preserved.get('tax_mode'):
+        preserved={'tax_rate':None,'tax_manual_amount':None}
+    if any(k in fields for k in TAX_FIELDS):preserved['tax_origin']='manual'
+    fields={**preserved,**fields}
+    values=validate_assignments(user,account,direction,{},fields,gross=data['amount'])
     if direction=='credit' and values['movement_kind']=='customer_receipt' and values.get('channel')=='cash' and account.kind!='cash':
         raise serializers.ValidationError({'account':'Cash received from a customer must use a cash account. A cash deposit into a bank is an internal movement.'})
     return source,values
@@ -62,12 +77,12 @@ class MoneyMovementViewSet(BankMovementViewSet):
         data.is_valid(raise_exception=True);v=data.validated_data
         if 'request_key' not in v:raise serializers.ValidationError({'request_key':'Provide a request identifier to prevent duplicate submissions.'})
         with locked_account(request.user,v['account'].pk,['can_edit_finance'],bank_only=False) as account:
-            source,values=entry_values(request.user,v,account)
-            signature=ledger.fingerprint({key:str(value.pk if key=='account' else value) for key,value in v.items() if key not in ('request_key','expected_revision')})
+            signature=ledger.fingerprint({key:str(value.pk if key=='account' else value) for key,value in v.items() if key not in ('request_key','expected_revision','expected_expense_tax_default_rate')})
             existing=BankMovement.objects.filter(manual_key=v['request_key']).first()
             if existing:
                 if existing.account_id!=account.pk or existing.manual_request_hash!=signature:raise ConfigurationConflict('This request identifier belongs to another entry.')
                 return Response({'id':existing.pk,'active':existing.active,'reused':True})
+            source,values=entry_values(request.user,v,account)
             obj=BankMovement.objects.create(account=account,provider='manual',source=source,fingerprint=ledger.fingerprint(source),
                 manual_key=v['request_key'],manual_actor=request.user,manual_request_hash=signature)
             store_assignments(obj,values)
@@ -86,12 +101,15 @@ class MoneyMovementViewSet(BankMovementViewSet):
                 for account_id in sorted({original.account_id,v['account'].pk})}
             obj=get_object_or_404(self.get_queryset().select_for_update(of=('self',)),pk=original.pk,active=True)
             if not obj.manual_key or obj.historical_row_id or obj.created_from_id:raise serializers.ValidationError('Imported financial facts are read-only.')
+            from .models import TaxSettlement
+            if TaxSettlement.objects.filter(movement=obj,active=True).exists():raise serializers.ValidationError('Unlink the tax settlement before changing or voiding this entry.')
             from .review_workflow import assert_bank_editable
             assert_bank_editable(obj)
             if obj.reconciled or obj.decisions.filter(posting__status__in=['active','partial_undo']).exists():raise serializers.ValidationError('This entry has linked evidence. Review that linkage first.')
             if v.get('expected_revision')!=obj.revision or obj.account_id!=original.account_id:raise ConfigurationConflict('The entry changed. Reload before saving.')
             if v['direction']!=obj.source['direction']:raise serializers.ValidationError('Void an incorrect entry and create one in the correct direction.')
-            account=accounts[v['account'].pk];source,values=entry_values(request.user,v,account)
+            account=accounts[v['account'].pk];old=snapshot(obj)
+            source,values=entry_values(request.user,v,account,{**{key:old.get(key) for key in TAX_FIELDS},'tax_origin':old.get('tax_origin','unknown')})
             before=ledger.movement_data(obj);obj.account=account;obj.source=source;obj.fingerprint=ledger.fingerprint(source)
             # The full edit replaces manual assignments intentionally and is audited.
             obj.classification.delete();store_assignments(obj,values)
@@ -110,6 +128,8 @@ class MoneyMovementViewSet(BankMovementViewSet):
             obj=get_object_or_404(self.get_queryset().select_for_update(of=('self',)),pk=original.pk)
             if not obj.manual_key:raise serializers.ValidationError('Use the source import review/undo for imported entries.')
             if obj.revision!=data.validated_data['expected_revision']:raise ConfigurationConflict('The entry changed.')
+            from .models import TaxSettlement
+            if TaxSettlement.objects.filter(movement=obj,active=True).exists():raise serializers.ValidationError('Unlink the tax settlement before changing or voiding this entry.')
             from .review_workflow import assert_bank_editable
             assert_bank_editable(obj)
             if obj.reconciled or obj.decisions.filter(posting__status__in=['active','partial_undo']).exists():raise serializers.ValidationError('Linked or reconciled entries cannot be voided here.')

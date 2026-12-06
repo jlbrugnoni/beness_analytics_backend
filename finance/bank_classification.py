@@ -1,5 +1,6 @@
 """Manual bank assignments, separate from immutable reported facts and matching."""
 from .models import BankMovementClassification
+from .expense_tax import inputs as tax_inputs, breakdown as tax_breakdown
 
 
 def caixa_operation_date(source, identifier):
@@ -31,7 +32,7 @@ def snapshot(movement):
     return {key:(getattr(item,key).isoformat() if getattr(item,key) else None) for key in ('operation_date','expense_period')} | {
         'description':item.description,'category':item.category_id,'subcategory':item.subcategory_id,
         'studio':item.studio_id,'administration':item.administration,'channel':item.channel,
-        'terminal':item.terminal_id,'movement_kind':item.movement_kind,'reviewed':item.reviewed}
+        'terminal':item.terminal_id,'movement_kind':item.movement_kind,'reviewed':item.reviewed} | tax_inputs(item)
 
 
 def effective_kind(direction,kind):
@@ -75,13 +76,18 @@ def presentation(movement):
         item=movement.classification
         labels={key+'_name':getattr(item,key).name if getattr(item,key+'_id') else None for key in ('category','subcategory','studio')}
         labels['terminal_name']=item.terminal.identifier if item.terminal_id else None
-    return {'classification':values,'classification_labels':labels,'review_reasons':reasons,'needs_review':bool(reasons),'missing_fields':missing}
+    return {'classification':values,'classification_labels':labels,'review_reasons':reasons,'needs_review':bool(reasons),'missing_fields':missing,'expense_tax':tax_breakdown(movement.source,values)}
 
 
-def initialize_classification(movement):
-    item=BankMovementClassification.objects.create(movement=movement,
-        movement_kind=effective_kind(movement.source.get('direction'),None))
-    movement.classification=item
+def initialize_classification(movement, historical=False):
+    defaults={}
+    if movement.source.get('direction')=='debit' and not historical:
+        from .tax_ledger import default_inputs
+        if not hasattr(movement.account,'_expense_tax_defaults'):
+            movement.account._expense_tax_defaults=default_inputs(movement.account.company)
+        defaults=movement.account._expense_tax_defaults
+    movement.classification=BankMovementClassification.objects.create(movement=movement,
+        movement_kind=effective_kind(movement.source.get('direction'),None),**defaults)
 
 
 def terminal_patterns(account,actor):

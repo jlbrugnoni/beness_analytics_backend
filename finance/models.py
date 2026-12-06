@@ -42,9 +42,9 @@ class Company(models.Model):
         super().clean()
         if self.pk:
             previous = type(self).objects.get(pk=self.pk)
-            if previous.site_id != self.site_id and (self.accounts.exists() or self.categories.exists() or self.source_mappings.exists() or self.feepolicy_set.exists() or self.settlementpolicy_set.exists() or self.taxprofile_set.exists() or self.sales_previews.exists() or self.migration_previews.exists() or self.payment_previews.exists()):
+            if previous.site_id != self.site_id and (self.accounts.exists() or self.categories.exists() or self.source_mappings.exists() or self.feepolicy_set.exists() or self.settlementpolicy_set.exists() or self.taxprofile_set.exists() or self.purchasetaxpolicy_set.exists() or hasattr(self,'tax_setup') or self.taxadjustment_set.exists() or self.sales_previews.exists() or self.migration_previews.exists() or self.payment_previews.exists()):
                 raise ValidationError({"site": "A company with financial configuration or import history cannot be moved to another site."})
-            if previous.default_currency != self.default_currency and (self.accounts.exists() or self.feepolicy_set.exists() or self.sales_previews.exists() or self.migration_previews.exists() or self.payment_previews.exists()):
+            if previous.default_currency != self.default_currency and (self.accounts.exists() or self.feepolicy_set.exists() or hasattr(self,'tax_setup') or self.taxadjustment_set.exists() or self.sales_previews.exists() or self.migration_previews.exists() or self.payment_previews.exists()):
                 raise ValidationError({"default_currency": "A company with accounts, fee policies or import history cannot change its default currency."})
 
 
@@ -314,6 +314,8 @@ class DatedPolicy(models.Model):
             overlap = type(self).objects.filter(company_id=self.company_id, active=True).exclude(pk=self.pk)
             if hasattr(self, 'channel'):
                 overlap = overlap.filter(channel=self.channel)
+            if hasattr(self, 'category_id'):
+                overlap = overlap.filter(category_id=self.category_id)
             if self.valid_from:
                 overlap = overlap.filter(models.Q(valid_until__isnull=True) | models.Q(valid_until__gte=self.valid_from))
             if self.valid_until:
@@ -478,6 +480,12 @@ class BankMovementClassification(models.Model):
     terminal=models.ForeignKey(Terminal,null=True,blank=True,on_delete=models.PROTECT,related_name='+')
     movement_kind=models.CharField(max_length=24,blank=True,choices=KINDS)
     reviewed=models.BooleanField(default=False)
+    # Unknown is intentional for historical expenses; never infer tax from country.
+    tax_mode=models.CharField(max_length=10,default='unknown',choices=[('unknown','Not specified'),('no_tax','No tax'),('rate','Percentage included in total'),('manual','Manual tax amount')])
+    tax_rate=models.DecimalField(max_digits=7,decimal_places=4,null=True,blank=True)
+    tax_manual_amount=models.DecimalField(max_digits=18,decimal_places=2,null=True,blank=True)
+    tax_credit_override=models.DecimalField(max_digits=18,decimal_places=2,null=True,blank=True)
+    tax_origin=models.CharField(max_length=20,default="unknown")
 
 
 class BankDecision(models.Model):
@@ -800,3 +808,60 @@ class ClosureCheckEvent(models.Model):
 
     class Meta:
         ordering=['-pk']
+
+
+class TaxSetup(models.Model):
+    """Management tax assumptions; no country-based credit eligibility inference."""
+    company = models.OneToOneField(Company, on_delete=models.PROTECT, related_name='tax_setup')
+    default_expense_rate = models.DecimalField(max_digits=7, decimal_places=4, null=True, blank=True)
+    use_sales_tax_profile = models.BooleanField(default=False)
+    historical_defaults_applied_at = models.DateTimeField(null=True, blank=True)
+    historical_defaults_plan = models.CharField(max_length=64, blank=True)
+    start_month = models.DateField(null=True, blank=True)
+    opening_credit = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    notes = models.TextField(blank=True, max_length=2000)
+    revision = models.PositiveIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class PurchaseTaxPolicy(DatedPolicy):
+    category = models.ForeignKey(Category, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    treatment = models.CharField(max_length=10, default='unknown', choices=[('unknown','Not specified'),('offset','Offset collected tax'),('cost','Company cost')])
+
+    def clean(self):
+        super().clean()
+        import calendar
+        if self.valid_from and self.valid_from.day!=1:raise ValidationError({'valid_from':'Use the first day of a management tax month.'})
+        if self.valid_until and self.valid_until.day!=calendar.monthrange(self.valid_until.year,self.valid_until.month)[1]:raise ValidationError({'valid_until':'Use the last day of a management tax month.'})
+        if self.category_id and self.category.company_id != self.company_id:
+            raise ValidationError({'category':'Choose a category from this company.'})
+        if self.pk and type(self).objects.get(pk=self.pk).category_id != self.category_id:
+            raise ValidationError({'category':'Category scope cannot change; deactivate and create another rule.'})
+
+
+class TaxSettlement(models.Model):
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    movement = models.ForeignKey(BankMovement, on_delete=models.PROTECT, related_name='tax_settlements')
+    kind = models.CharField(max_length=10, choices=[('payment','Tax payment'),('refund','Tax refund')])
+    allocations = models.JSONField(default=list)
+    source_snapshot = models.JSONField(default=dict)
+    note = models.TextField(max_length=2000)
+    active = models.BooleanField(default=True)
+    revision = models.PositiveIntegerField(default=1)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['movement'],condition=models.Q(active=True),name='finance_active_tax_settlement')]
+
+
+class TaxAdjustment(models.Model):
+    request_key=models.UUIDField(default=uuid.uuid4,unique=True,editable=False)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    period = models.DateField()
+    kind = models.CharField(max_length=16, choices=[('credit_increase','Increase credit'),('credit_decrease','Reduce credit'),('write_off','Write off credit as cost')])
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    note = models.TextField(max_length=2000)
+    active = models.BooleanField(default=True)
+    revision = models.PositiveIntegerField(default=1)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)

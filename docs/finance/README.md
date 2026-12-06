@@ -1,5 +1,12 @@
 # Finance module handover
 
+**Current analytical work (2026-12-02):** [Financial Results and Analytics plan](results/PLAN.md).
+New branch: `feature/finance-results-analytics` in both repositories. Step1 documents
+the accepted net activity subtotal, separate tax cost/balances and illustrative
+in-app layout. Earlier tax-inclusive result defaults are superseded by FR-01/02.
+No new production data/configuration or implementation release is implied.
+
+
 Spain V2 planning (2026-11-15): [Implementation steps and acceptance gates](SPAIN_V2_IMPLEMENTATION.md).
 [Spain V2 release and production setup](SPAIN_V2_RELEASE.md) is the current release checkpoint.
 [Spain historical importer and owner tests](SPAIN_HISTORICAL_MIGRATION.md) describes the migration workflow.

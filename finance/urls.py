@@ -14,6 +14,9 @@ from .posting_views import BankPostingImportViewSet, BankMovementViewSet
 from .workspace_views import WorkspaceViewSet
 from .money_views import MoneyMovementViewSet
 from .closure_views import ClosureViewSet
+from .results_views import FinancialResultViewSet
+from .historical_tax_setup import HistoricalTaxSetupViewSet
+from .tax_views import TaxLedgerViewSet,PurchaseTaxPolicyViewSet
 from .catalog_views import CategoryCatalog
 from .mindbody_views import MindbodySaleViewSet
 
@@ -23,6 +26,10 @@ class FinanceAPIRoot(APIRootView):
 
 router = DefaultRouter()
 router.APIRootView = FinanceAPIRoot
+router.register("tax-ledger", TaxLedgerViewSet, basename="finance-tax-ledger")
+router.register("purchase-tax-policies",PurchaseTaxPolicyViewSet,basename="finance-purchase-tax-policy")
+router.register("historical-tax-setup",HistoricalTaxSetupViewSet,basename="finance-historical-tax-setup")
+router.register("results", FinancialResultViewSet, basename="finance-results")
 router.register("closures", ClosureViewSet, basename="finance-closure")
 router.register("workspace", WorkspaceViewSet, basename="finance-workspace")
 router.register("companies", CompanyViewSet, basename="finance-company")

@@ -83,6 +83,14 @@ Items explicitly marked pending require a business answer or source validation.
 
 ## Expenses and monthly results
 
+**Financial Results update2026-12-02:** FR-01–10 in [results/PLAN.md](results/PLAN.md)
+supersede tax-inclusive result presentation and refine revenue timing. Main
+activity subtotal uses net sales/net expenses; non-recoverable tax is below it.
+All expense tax is tracked, but credit eligibility remains separately configured.
+Payment-date revenue, monthly management periods and original-month management
+corrections are accepted. Existing operational source facts are preserved.
+
+
 - **BR-017:** Store payment date and expense period separately. Monthly expense
   reporting uses the assigned expense period; bank movement reporting uses the
   bank date. Missing periods remain visible as unresolved records.
