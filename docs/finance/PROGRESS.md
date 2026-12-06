@@ -1261,3 +1261,74 @@ Production Finance flag/API target correct. Pre-release snapshot listed under
 7f104cd9-c6b6-4656-ae1b-b508e4ad1c34; restore not rehearsed. Existing production
 configuration/records/grants preserved. Owner production setup and business smoke
 tests remain; known refund pending behavior documented. See SPAIN_V2_RELEASE.md.
+
+2026-12-02: owner authorizes Financial Results development after agreeing net sales/
+expenses, tax costs below the activity subtotal, manual mixed-rate tax amounts,
+payment-month revenue and original-month management restatements. Step1 begins on
+isolated feature/finance-results-analytics worktrees. See results/PLAN.md. Recovery
+eligibility/opening credits remain explicit configuration questions, not assumptions.
+No source mutations, reset, commit or deployment.
+
+### 2026-12-02 — Results Step 2, local owner review pending
+
+Step 1 layout accepted. Added tax-inclusive expense inputs and saved breakdown to imported/manual expense dialogs, using existing audit, scope and review-lock flows. No historical tax backfill. See [Step 2](results/STEP_2_EXPENSE_TAX.md). Results remain illustrative until Step 3. No commits or deployment.
+
+### 2026-12-02 — Results Step 3, owner review pending
+
+Connected monthly company results and aggregate charts to read-only finance APIs. Reuses Alegra payments, Mindbody sales, expense periods, tax inputs and dated fee policies; missing information stays explicit. Tax-credit balances remain Step 4. See [Step 3](results/STEP_3_COMPANY_RESULTS.md). No commit or deployment.
+
+### 2026-12-02 — Results Step 4, owner review pending
+
+Added management tax comparison, optional credit opening and dated purchase-credit assumptions, derived carry-forward, existing movement links and explicit audited adjustments. Opening/eligibility remain unconfirmed; new expense defaults 21% ES / 18% DO do not backfill existing data. See [Step 4](results/STEP_4_TAX_BALANCES.md). No commit or deployment.
+
+## 2026-12-03 — financial results Step 5 (local owner gate)
+
+Studio selector, company gross-sales administration allocation and scoped expense
+details are implemented on `feature/finance-results-analytics`. Steps 1–4 accepted;
+Step 5 awaits owner tests. No commit/deploy/reset. See
+[Step 5 delivery](results/STEP_5_STUDIO_RESULTS.md) for calculation, privacy, synthetic
+reference amounts and verification. Detailed tax balances remain hidden and Tax
+analysis collapsed by default. Step 6 regression/export/release gates follow.
+
+2026-12-03 owner refinement: studio results explicitly show before-administration
+result, gross-sales-weighted administration deduction, then after-administration
+result. Pending shared inputs do not hide a known before result. See Step 5 delivery
+for reference figures; 45 focused tests passed. Still uncommitted, awaiting owner tests.
+
+## 2026-12-03 — final results checks (no commit)
+
+Owner accepted Step 5 and before/after administration. Final disposable PostgreSQL
+finance run passed 528 tests with no skips, including concurrent-read consistency
+and reviewed-ledger migration preservation. CSV export completed with existing
+export permission and identical report scope; build/lint and browser download passed.
+See [final check report](results/STEP_6_FINAL_CHECKS.md). Real-source comparison,
+original-transaction refund/reimbursement linking, owner CSV review and explicit
+commit/deploy authorization remain open. No production access or data reset.
+
+## 2026-12-06 — one-time historical tax setup
+
+Owner approved historical company tax assumptions: DR sales 0%, expenses 18% as
+company tax cost; Spain sales/expenses 21% with offset treatment. A flag-gated,
+migration-authorized preview/apply tool preserves imported source facts, explicit
+tax inputs and operational reviews. Only schema migration 0026 was applied to the
+existing local test DB; company data remains awaiting owner Apply. See
+[setup contract and tests](results/HISTORICAL_TAX_SETUP.md). No commit/deploy.
+
+## 2026-12-06 — provisional monthly management figures
+
+Owner approved warnings instead of whole-month blocking, keeping operating activity
+tax-exclusive. A read-only management projection now drives statement/charts/details
+and default CSV, with company tax assumptions, bank-month fallback and provisional
+operating classification. Strict diagnostics remain. No saved review/source fields
+are changed. See [current contract](results/PROVISIONAL_MANAGEMENT_RESULTS.md).
+Uncommitted; owner tests pending.
+
+## 2026-12-06 — pre-PR navigation and extraordinary details
+
+Primary navigation prioritizes Records, Closures and Financial results; tools/setup
+are secondary. Authorized company/month context follows navigation. Extraordinary
+flows open scoped records/charts. 550 finance tests passed (8 PostgreSQL-only skips),
+builds/lint, synthetic browser QA and read-only local reconciliation passed. No commit,
+deployment or production access. [Contract and tests](results/NAVIGATION_AND_EXTRAORDINARY_DETAILS.md).
+
+Owner accepted local functional testing and authorized commit, merge and push on 2026-12-06. Release retains the frontend build flag NEXT_PUBLIC_FINANCE_RESULTS_PREVIEW=1; backend migrations 0024–0026 run through the existing pre-deploy migration command. Local testing data and runtime settings are excluded.

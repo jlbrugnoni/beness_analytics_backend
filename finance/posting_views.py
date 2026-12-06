@@ -1,3 +1,4 @@
+from .expense_tax import ExpenseTaxInput
 from .review_workflow import import_capability
 from contextlib import contextmanager
 from django.db import transaction
@@ -195,6 +196,7 @@ class BankMovementViewSet(viewsets.ReadOnlyModelViewSet):
         return Response({**BankMovementSerializer(obj).data,**presentation(obj),
             **movement_origin(obj),
             'historical_source':parsed_business_fields(historical) if historical else None,
+            'tax_settlement':obj.tax_settlements.filter(active=True).values('id','kind','allocations').first(),
             'can_edit':bool(can_use_finance(request.user,'can_edit_finance') and obj.active and not obj.reconciled and not presentation(obj)['classification'].get('reviewed') and obj.account.active and obj.account.company.active)})
 
     @action(detail=True,methods=['get'])
@@ -202,7 +204,9 @@ class BankMovementViewSet(viewsets.ReadOnlyModelViewSet):
         obj=self.get_object();company=obj.account.company
         studios=visible_studios(request.user).filter(site_id=company.site_id)
         if obj.account.studios.exists():studios=studios.filter(pk__in=obj.account.studios.values('pk'))
-        return Response({'categories':[{'id':c.pk,'name':c.name,'parent':c.parent_id,'active':c.effective_active}
+        from .tax_ledger import default_rate
+        rate=default_rate(company)
+        return Response({'expense_tax_default_rate':str(rate) if rate is not None else None,'country':company.site.country_code,'categories':[{'id':c.pk,'name':c.name,'parent':c.parent_id,'active':c.effective_active}
             for c in Category.objects.filter(company=company).select_related('parent')] if obj.source.get('direction')=='debit' else [],
             'studios':list(studios.values('id','name')),
             'terminals':list(Terminal.objects.filter(account=obj.account,studio__in=visible_studios(request.user)).filter(Q(active=True)|Q(pk=snapshot(obj).get('terminal'))).values('id','identifier','channel','studio_id')),
@@ -225,7 +229,7 @@ class BankMovementViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=True,methods=['post'])
     def assign(self,request,pk=None):
-        class Input(serializers.Serializer):
+        class Input(ExpenseTaxInput):
             expected_revision=serializers.IntegerField(min_value=1)
             note=serializers.CharField(max_length=2000,allow_blank=True,required=False,default="")
             description=serializers.CharField(max_length=2000,allow_blank=True,required=False)
@@ -250,9 +254,12 @@ class BankMovementViewSet(viewsets.ReadOnlyModelViewSet):
             if obj.reconciled:raise serializers.ValidationError('Review bank reconciliation before editing this movement.')
             from .review_workflow import assert_bank_editable
             assert_bank_editable(obj)
+            from .models import TaxSettlement
+            if TaxSettlement.objects.filter(movement=obj,active=True).exists() and set(values)-{'reviewed','description'}:
+                raise serializers.ValidationError('Unlink the tax settlement before changing its assignments.')
             before=operations.movement_data(obj)
             from .movement_validation import validate_assignments
-            values=validate_assignments(request.user,account,obj.source['direction'],before['classification'],values)
+            values=validate_assignments(request.user,account,obj.source['direction'],before['classification'],values,gross=obj.source['amount'])
             item,_=BankMovementClassification.objects.get_or_create(movement=obj)
             for field,value in values.items():setattr(item,field+'_id' if field in ('category','subcategory','studio','terminal') else field,value)
             item.save();obj.classification=item

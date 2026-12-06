@@ -302,7 +302,7 @@ def commit(batch, account, actor, expected):
         if item['outcome'] == 'new':
             movement = BankMovement.objects.create(account=account, provider=batch.provider, source=row.parsed,
                 fingerprint=fingerprint(row.parsed), created_from=row)
-            initialize_classification(movement)
+            initialize_classification(movement,historical=bool(batch.migration_batch_id))
             from .migration_bank import apply_assignments
             apply_assignments(movement,row)
             recognize_terminal(movement,actor,patterns=patterns)
@@ -342,6 +342,8 @@ def resolve(decision, account, actor, action, expected_revision, note, target=No
             raise serializers.ValidationError('Another row in this import already uses that movement. Keep distinct occurrences separate.')
         before = movement_data(target)
         if action == 'correct':
+            from .models import TaxSettlement
+            if TaxSettlement.objects.filter(movement=target,active=True).exists():raise serializers.ValidationError('Unlink the tax settlement before correcting its source.')
             if target.manual_key:raise serializers.ValidationError('Link bank evidence to a manual entry; do not overwrite its independent facts.')
             if decision.outcome=='assignment_conflict':raise serializers.ValidationError('Edit assignments in Records, or link to retain existing decisions. Source correction does not resolve assignment conflicts.')
             from .review_workflow import assert_bank_editable
@@ -359,7 +361,7 @@ def resolve(decision, account, actor, action, expected_revision, note, target=No
     elif action == 'create':
         movement = BankMovement.objects.create(account=account, provider=posting.batch.provider,
             source=decision.row.parsed, fingerprint=fingerprint(decision.row.parsed), created_from=decision.row)
-        initialize_classification(movement)
+        initialize_classification(movement,historical=bool(posting.batch.migration_batch_id))
         from .migration_bank import apply_assignments
         apply_assignments(movement,decision.row)
         recognize_terminal(movement,actor)

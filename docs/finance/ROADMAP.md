@@ -1,5 +1,11 @@
 # Finance development roadmap
 
+**Current work — 2026-12-02:** Financial Results and Analytics Step1 has begun
+after DR operations and Spain V2 release. Use [results/PLAN.md](results/PLAN.md) for
+the six-step sequence and current definitions. The older phase-status text below
+is historical and does not supersede the accepted analytical scope.
+
+
 Updated: 2026-10-25. Phase 0 accepted; Phase 1 implemented, validated, and accepted by the client. Phase 2.1 accepted; Phase 2.2 accepted; Phase 2.3 accepted (D-039); Phase 2.4 accepted (D-042); Phase 3.1 bank previews/history and initial 3.2 readers accepted (D-048); bank transaction commit/overlap/review/undo accepted (D-051). Phase 3.3.1 Alegra source previews accepted (D-056); Phase 3.3.2 sales posting/review/undo accepted (D-059); Phase 3.4.1 enriched source previews implemented; client acceptance pending. Financial migration and Phases 4–7 remain future work. See PHASE_1_DELIVERY.md, PHASE_2_1_DELIVERY.md and PHASE_2_2_DELIVERY.md and PHASE_2_3_DELIVERY.md and PHASE_2_4_DELIVERY.md and PHASE_3_1_DELIVERY.md and PHASE_3_2_DELIVERY.md for evidence.
 Latest: Phase 3.3.3.2 shared receipt/routine import processing implemented; client acceptance pending.
 

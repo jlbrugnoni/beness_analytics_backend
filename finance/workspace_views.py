@@ -39,8 +39,9 @@ class WorkspaceViewSet(viewsets.GenericViewSet):
     def options(self,request):
         companies=companies_for(request.user)
         accounts=visible_accounts(request.user).filter(company__in=companies)
+        from .tax_ledger import default_rate
         return Response({'companies':[{'id':c.pk,'name':c.name,'country':c.site.country_code,
-            'currency':c.default_currency,'active':c.active,'site':c.site_id} for c in companies],
+            'currency':c.default_currency,'active':c.active,'site':c.site_id,'expense_tax_default_rate':str(default_rate(c)) if default_rate(c) is not None else None} for c in companies],
             'accounts':[{'id':a.pk,'company_id':a.company_id,'name':a.name,'currency':a.currency,'active':a.active,'kind':a.kind,
                 'opening_balance':str(a.opening_balance) if a.opening_balance is not None else None,'opening_balance_date':a.opening_balance_date,
                 'studio_ids':list(a.studios.values_list('pk',flat=True))} for a in accounts],

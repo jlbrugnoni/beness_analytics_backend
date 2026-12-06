@@ -7,7 +7,7 @@ from .models import Category,Terminal,BankMovementClassification
 from .views import visible_studios
 from .bank_classification import effective_kind,missing_fields
 
-def validate_assignments(user,account,direction,before,values):
+def validate_assignments(user,account,direction,before,values,gross=None):
     values=dict(values)
     if account.kind=='cash':
         if values.get('terminal') or values.get('channel') not in (None,'','cash'):
@@ -47,4 +47,8 @@ def validate_assignments(user,account,direction,before,values):
     if missing and values.get('reviewed'):
         raise serializers.ValidationError({field:'Complete this field before marking the movement reviewed.' for field in missing})
     if missing:values['reviewed']=False
+    from .expense_tax import normalize
+    values.update(normalize(direction,merged['movement_kind'],gross,before,values))
+    if values.get('reviewed') and values.get('tax_origin',before.get('tax_origin'))=='company_default':
+        values['tax_origin']='default_reviewed'
     return values
