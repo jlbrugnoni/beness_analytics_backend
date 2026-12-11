@@ -27,10 +27,11 @@ class ComparisonTests(WorkflowFixtures,TestCase):
         self.assertEqual(data['opening']['reason'],'trial');self.assertEqual(data['opening']['month'],'2026-10')
         self.case.refresh_from_db();self.assertEqual(self.case.opening_snapshot,saved)
 
-    def test_month_rollover_difference_is_not_resolution(self):
+    def test_month_rollover_keeps_an_unconverted_trial_relevant(self):
         data=self.get(studio=self.a.pk).data['comparison']
-        self.assertEqual(data['state'],'different_category');self.assertTrue(data['different_months'])
-        self.assertEqual(data['latest']['reason'],'other');self.assertTrue(data['does_not_resolve_case'])
+        self.assertEqual(data['state'],'same_category');self.assertTrue(data['different_months'])
+        self.assertEqual(data['latest']['reason'],'trial');self.assertTrue(data['does_not_resolve_case'])
+        self.assertEqual(data['latest']['monthly_reason'],'other')
         self.assertFalse(data['changes']['purchase_reference_changed']);self.assertEqual(self.case.status,'open')
 
     def test_same_category_and_new_purchase_are_independent(self):

@@ -14,7 +14,7 @@ from core_data.models import (AttendanceVisit, Client, CustomUser, PricingOption
                               ServicePurchase, Site, Studio, UserAccessProfile)
 
 
-class MonthlyClientOverviewTests(TestCase):
+class MonthlyClientOverviewFixtures:
     def setUp(self):
         self.site = Site.objects.create(name='Monthly Overview QA', country_code='ES')
         self.a = Studio.objects.create(site=self.site, name='Allowed')
@@ -58,6 +58,7 @@ class MonthlyClientOverviewTests(TestCase):
         self.assertEqual(response.status_code,200,response.data)
         return {r['client_id']:r for r in response.data['results']}
 
+class MonthlyClientOverviewTests(MonthlyClientOverviewFixtures, TestCase):
     def test_pack_purchase_and_attendance_across_months_is_retained_without_repurchase(self):
         client=self.make_client()
         self.purchase(client,date(2026,9,15),expiration_date=date(2026,12,14))

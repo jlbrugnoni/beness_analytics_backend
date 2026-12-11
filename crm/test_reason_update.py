@@ -184,6 +184,10 @@ class ReasonUpdateRaces(WorkflowFixtures,TransactionTestCase):
     def prepare(self):
         self.grant(self.owner,'can_update_followup_reason')
         case=self.make_case();StudioFollowUpWorkflow.objects.create(studio=self.a,shared_mode=True)
+        # A pack client can become abandoned without any later activity.
+        self.purchase(day=date(2026, 9, 1))
+        FollowUpCase.objects.filter(pk=case.pk).update(primary_reason='new_non_member')
+        case.refresh_from_db()
         api=APIClient();api.force_authenticate(self.owner)
         context=api.get(reverse('crm-contact-context',args=[case.pk]),{'studio':self.a.pk}).data
         self.assertTrue(context['reason_update']['eligible'])
@@ -196,7 +200,7 @@ class ReasonUpdateRaces(WorkflowFixtures,TransactionTestCase):
             lambda:services.update_followup_reason(request_id=uuid4(),**{**payload,'actor':colleague}))
         self.assertEqual(sorted(r[0] for r in results),['Conflict','ok'],results)
         self.assertEqual(case.audit_entries.filter(event='reason_updated').count(),1)
-        case.refresh_from_db();self.assertEqual(case.primary_reason,'trial');self.assertEqual(case.working_reason,'other')
+        case.refresh_from_db();self.assertEqual(case.primary_reason,'new_non_member');self.assertEqual(case.working_reason,'abandoned_non_member')
 
     def test_identical_reason_requests_replay_one_audit_entry(self):
         case,payload=self.prepare();key=uuid4()
@@ -211,7 +215,7 @@ class ReasonUpdateRaces(WorkflowFixtures,TransactionTestCase):
                 channel='call',direction='outbound',outcome='contacted',next_step='schedule',contact_date='2026-11-28'))
         self.assertEqual(sorted(r[0] for r in results),['Conflict','ok'],results)
         case.refresh_from_db();self.assertEqual(case.status,'open');self.assertEqual(case.activities.filter(status='planned').count(),1)
-        self.assertEqual(case.primary_reason,'trial')
+        self.assertEqual(case.primary_reason,'new_non_member')
 
     def test_concurrent_purchase_never_resolves_case_or_loses_the_original_reason(self):
         case,payload=self.prepare()
@@ -220,9 +224,9 @@ class ReasonUpdateRaces(WorkflowFixtures,TransactionTestCase):
         results=self.race(lambda:services.update_followup_reason(request_id=uuid4(),**payload),purchase)
         self.assertEqual(results[1][0],'ok',results)
         self.assertIn(results[0][0],['ok','Conflict','ValidationError'],results)
-        case.refresh_from_db();self.assertEqual(case.primary_reason,'trial');self.assertEqual(case.status,'open')
+        case.refresh_from_db();self.assertEqual(case.primary_reason,'new_non_member');self.assertEqual(case.status,'open')
         self.assertEqual(case.activities.filter(status='planned').count(),1)
-        self.assertEqual(case.working_reason,'other' if results[0][0]=='ok' else '')
+        self.assertEqual(case.working_reason,'abandoned_non_member' if results[0][0]=='ok' else '')
         api=APIClient();api.force_authenticate(self.owner)
         context=api.get(reverse('crm-contact-context',args=[case.pk]),{'studio':self.a.pk}).data
         self.assertTrue(context['comparison']['changes']['classification_changed'])

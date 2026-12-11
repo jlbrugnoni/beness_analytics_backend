@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 import re
 
-from django.db.models import F, Max, Q, Window
+from django.db.models import Count, F, Max, Q, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -23,7 +23,8 @@ MEMBER_CATEGORIES = {'retained': 'retained_member', 'new': 'new_member',
 NON_MEMBER_STATES = ('retained_non_member', 'new_non_member', 'abandoned_non_member', 'returning_other_non_member')
 TRIAL_FILTERS = ('attended', 'not_converted', 'converted_member', 'converted_non_member', 'booked_not_attended', 'late_purchase')
 ORDER_FIELDS = ('client', 'category', 'last_attendance_date', 'latest_purchase_date', 'monthly_visits',
-                'monthly_service_purchases', 'selected_month_spending', 'membership_days')
+                'monthly_service_purchases', 'selected_month_spending', 'membership_days',
+                'lifetime_visits', 'lifetime_purchases', 'lifetime_spending')
 ZERO = Decimal('0.00')
 
 
@@ -55,6 +56,12 @@ def union_days(intervals):
 def positive_purchase(purchase):
     # Positive item evidence is not the same as collected money.
     return purchase['quantity'] > 0 or (purchase['quantity'] == 0 and purchase['total_amount'] > 0)
+
+
+def counted_purchase(purchase):
+    """One valid service purchase record, excluding trial and refund evidence."""
+    return (purchase['pricing_option_id'] is not None and purchase['pricing_option__site_id'] == purchase['site_id']
+            and positive_purchase(purchase) and purchase['total_amount'] >= 0 and not trial_flag(purchase))
 
 
 def known_non_member(record):
@@ -142,6 +149,15 @@ def _integer(params, name, default, maximum=None):
     return result
 
 
+def _minimum(params, name):
+    raw = params.get(name, '')
+    if raw in ('', None):
+        return None
+    if not re.fullmatch(r'\d{1,9}', str(raw)):
+        raise ValidationError({name: 'Use a whole number between 0 and 999999999.'})
+    return int(raw)
+
+
 def parse_filters(params, today, can_see_money):
     raw = params.get('month', shift_month(month_start(today), -1).strftime('%Y-%m'))
     if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', str(raw)):
@@ -152,7 +168,7 @@ def parse_filters(params, today, can_see_money):
     order = params.get('ordering', 'client')
     if order.lstrip('-') not in ORDER_FIELDS or order.startswith('--'):
         raise ValidationError({'ordering': 'Select a supported ordering field.'})
-    if order.lstrip('-') == 'selected_month_spending' and not can_see_money:
+    if order.lstrip('-') in ('selected_month_spending', 'lifetime_spending') and not can_see_money:
         raise PermissionDenied('Money permission is required for spending ordering.')
     search = str(params.get('search', '')).strip()
     if len(search) > 200:
@@ -164,14 +180,16 @@ def parse_filters(params, today, can_see_money):
             'non_member_status': _option(params, 'non_member_status', NON_MEMBER_STATES),
             'activity': _option(params, 'activity', ('attending_paid', 'attending_unpaid', 'inactive', 'unknown')),
             'trial': _option(params, 'trial', TRIAL_FILTERS),
+            'min_lifetime_visits': _minimum(params, 'min_lifetime_visits'),
+            'min_lifetime_purchases': _minimum(params, 'min_lifetime_purchases'),
             'page': _integer(params, 'page', 1), 'page_size': _integer(params, 'page_size', 25, 100)}
 
 
 PURCHASE_FIELDS = ('id', 'site_id', 'studio_id', 'client_id', 'sale_date', 'activation_date', 'expiration_date',
-                   'quantity', 'total_amount', 'pricing_option_id', 'pricing_option__name',
+                   'quantity', 'total_amount', 'pricing_option_id', 'pricing_option__site_id', 'pricing_option__name',
                    'pricing_option__track_retention', 'pricing_option__is_trial_class')
 VISIT_FIELDS = ('id', 'site_id', 'visit_studio_id', 'client_id', 'visit_date', 'no_show', 'late_cancel', 'revenue',
-                'pricing_option_id', 'pricing_option__track_retention', 'pricing_option__is_trial_class')
+                'pricing_option_id', 'pricing_option__site_id', 'pricing_option__track_retention', 'pricing_option__is_trial_class')
 
 
 def purchase_fact(purchase, can_see_money):
@@ -240,15 +258,27 @@ def build_monthly_clients(request, *, today=None, client_id=None, month=None):
     visits_by_client = _group(recent_visits)
     latest_visits = {r['client_id']: r['last'] for r in visits_qs.filter(no_show=False, late_cancel=False).values('client_id').annotate(last=Max('visit_date'))}
     monthly_sales = {r['client_id']: r['total'] for r in _sales_totals(sales_qs, month, stop)}
+    lifetime_visits = {r['client_id']: r['total'] for r in visits_qs.filter(
+        no_show=False, late_cancel=False, visit_date__lte=today).values('client_id').annotate(total=Count('pk'))}
+    lifetime_sales = {r['client_id']: r['total'] for r in _sales_totals(sales_qs, date.min, today)} if see_money else {}
     freshness = _freshness((visits_qs, purchases_qs, sales_qs))
     rows = []
     for client in clients:
         row = _client_row(client, purchases_by_client[client['id']], visits_by_client[client['id']],
                           snapshots_by_client.get(client['id']), purchase_by_id, latest_visits.get(client['id']),
                           monthly_sales.get(client['id'], ZERO), month, previous, stop, today, see_money)
+        row['lifetime'] = {
+            'attended_visits': lifetime_visits.get(client['id'], 0),
+            'service_purchase_rows': sum(counted_purchase(p) and p['sale_date'] <= today for p in purchases_by_client[client['id']]),
+            'general_sales_spending': money(lifetime_sales.get(client['id'], ZERO), see_money),
+            'currency': row['selected_month']['currency'], 'as_of_date': iso(today),
+        }
         row['studios'] = [{'id': studio_id, 'name': studio_names[studio_id]} for studio_id in row['studio_ids'] if studio_id in studio_names]
         search = filters['search'].casefold()
         if search and not any(search in str(row.get(key) or '').casefold() for key in ('client', 'mindbody_id', 'email', 'phone')):
+            continue
+        if any(filters[key] is not None and row['lifetime'][field] < filters[key] for key, field in (
+                ('min_lifetime_visits', 'attended_visits'), ('min_lifetime_purchases', 'service_purchase_rows'))):
             continue
         rows.append(row)
     counts = overview_counts(rows)
@@ -291,7 +321,7 @@ def build_monthly_clients(request, *, today=None, client_id=None, month=None):
             'next_page': page + 1 if page < pages else None, 'previous_page': page - 1 if page > 1 else None,
             'ordering': filters['ordering'], 'counts': counts, 'filtered_counts': filtered_counts,
             'category_summary': {'total': category_summary['unique_clients'], 'categories': category_summary['primary_categories'], 'not_renewed_activity': category_summary['not_renewed_activity']},
-            'counts_scope': 'authorized_locations_and_search_before_category_filters',
+            'counts_scope': 'authorized_locations_search_and_lifetime_filters_before_category_filters',
             'category_counts_are_a_partition': True, 'segment_and_indicator_counts_can_overlap': True,
             'results': page_rows,
             'filters': {key: value for key, value in filters.items() if key not in ('month', 'page', 'page_size', 'ordering')},
@@ -299,7 +329,7 @@ def build_monthly_clients(request, *, today=None, client_id=None, month=None):
                         'studios': [{'id': st['id'], 'name': st['name'], 'site_id': st['site_id'], 'site': st['site__name']} for st in studio_options],
                         'categories': list(CATEGORIES), 'segments': ['members', 'non_members', 'trials', 'other'],
                         'non_member_statuses': list(NON_MEMBER_STATES), 'trial': list(TRIAL_FILTERS),
-                        'ordering': [n for n in ORDER_FIELDS if n != 'selected_month_spending' or see_money]}}
+                        'ordering': [n for n in ORDER_FIELDS if n not in ('selected_month_spending', 'lifetime_spending') or see_money]}}
 
 
 def _sales_totals(queryset, start, end):
@@ -329,6 +359,9 @@ def studio_classifications(pairs,studios,days):
     purchase_groups=defaultdict(list);visit_groups=defaultdict(list)
     for row in purchases:purchase_groups[(row['client_id'],row['studio_id'])].append(row)
     for row in visits:visit_groups[(row['client_id'],row['visit_studio_id'])].append(row)
+    historical_snapshots = defaultdict(list)
+    for snapshot in snapshots:
+        historical_snapshots[(snapshot['client_id'], snapshot['studio_id'])].append(snapshot)
     snapshot_groups={(row['client_id'],row['studio_id']):row for row in snapshots
         if row['month']==days[row['studio_id']].replace(day=1)}
     available=set(purchase_groups)|set(visit_groups)|{(r['client_id'],r['studio_id']) for r in snapshots}
@@ -346,8 +379,67 @@ def studio_classifications(pairs,studios,days):
         day=days[studio_id];month=day.replace(day=1);items=purchase_groups[key]
         row=_client_row(clients[client_id],items,visit_groups[key],snapshot_groups.get(key),
             {p['id']:p for p in items},None,ZERO,month,shift_month(month,-1),month_end(month),day,False)
+        # These scoped history rows are already loaded for classification.
+        # Reuse them for trial follow-up relevance without additional queries.
+        trial_days=[v['visit_date'] for v in visit_groups[key]
+            if trial_flag(v) and not conflicting_flags(v) and attended(v)
+            and v['pricing_option__site_id']==v['site_id'] and v['visit_date']<=day]
+        trial_day=min(trial_days) if trial_days else None
+        after_trial=next((p for p in reversed(items) if trial_day and
+            trial_day<=p['sale_date']<=day and counted_purchase(p)),None)
+        row['_trial_evidence']=(trial_day,{
+            'sale_date':after_trial['sale_date'],
+            'pricing_option__track_retention':after_trial['pricing_option__track_retention'],
+        } if after_trial else None)
+        row['_followup_history'] = _historical_followup(clients[client_id], items, visit_groups[key],
+            historical_snapshots[key], row, day)
         result[key]=row
     return result
+
+
+def _historical_followup(client, purchases, visits, snapshots, current, today):
+    """Read-only meaningful situation; event/expiry months include inactivity.
+
+    This internal projection never changes monthly dashboard categories. Reuse
+    already-scoped history and examine boundary months without per-card queries.
+    """
+    if current['category'] in MEMBER_CATEGORIES.values():
+        return None
+    items = [p for p in purchases if counted_purchase(p) and p['sale_date'] <= today]
+    history = [v for v in visits if attended(v) and v['visit_date'] <= today
+               and (v['pricing_option_id'] is None or v['pricing_option__site_id'] == v['site_id'])]
+    months = {today.replace(day=1)}
+    for value in [v['visit_date'] for v in history] + [
+            d for p in items for d in (p['sale_date'], p['activation_date'], p['expiration_date']) if d]:
+        month = value.replace(day=1)
+        months.update((month, shift_month(month, 1)))
+    by_month = {s['month']: s for s in snapshots if s['month'] <= today.replace(day=1)}
+    months.update(by_month)
+    latest = None
+    latest_month = None
+    for month in sorted((m for m in months if m <= today.replace(day=1)), reverse=True):
+        row = _client_row(client, items, history, by_month.get(month), {p['id']: p for p in items},
+            None, ZERO, month, shift_month(month, -1), min(month_end(month), today), today, False)
+        if row['category'] == 'other':
+            continue
+        if latest is None:
+            latest = row
+            latest_month = month
+        if row['category'] == 'not_renewed':
+            source = row['membership']['source_purchase']
+            expiry = date.fromisoformat(source['expiration_date']) if source and source['expiration_date'] else None
+            # Subsequent service purchases are genuine developments.
+            if not expiry or not any(p['sale_date'] > expiry for p in items):
+                source_row = next((p for p in items if source and p['id'] == source['id']), None)
+                activity = _not_renewed_activity('not_renewed', source_row, history, today, False)
+                return {'reason': 'not_renewed_' + (activity['status'] or 'unknown'),
+                        'month': month.strftime('%Y-%m')}
+            break
+        if row['category'] in ('new_member', 'retained_member', 'reactivated_member'):
+            break
+    if current['category'] == 'other' and latest:
+        return {'reason': latest['category'], 'month': latest_month.strftime('%Y-%m')}
+    return None
 
 
 def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attendance, sales_total,
@@ -497,8 +589,8 @@ def _client_row(client, purchases, visits, snapshot, purchase_by_id, last_attend
             'selected_month': {'bookings': len(month_visits), 'attended_visits': len(actual),
                                'no_shows': sum(v['no_show'] for v in month_visits),
                                'late_cancels': sum(v['late_cancel'] and not v['no_show'] for v in month_visits),
-                               'service_purchase_rows': len(month_purchases),
-                               'qualifying_non_trial_purchases': sum(positive_purchase(p) and not trial_flag(p) for p in month_purchases),
+                               'service_purchase_rows': sum(counted_purchase(p) for p in month_purchases),
+                               'qualifying_non_trial_purchases': sum(counted_purchase(p) for p in month_purchases),
                                'currency': currency, 'general_sales_spending': money(sales_total, see_money),
                                'service_purchase_amount': money(sum((p['total_amount'] for p in month_purchases), ZERO), see_money),
                                'attendance_revenue': money(sum((v['revenue'] or ZERO for v in actual), ZERO), see_money)},
@@ -598,4 +690,7 @@ def sort_value(row, field):
             'monthly_visits': row['selected_month']['attended_visits'],
             'monthly_service_purchases': row['selected_month']['service_purchase_rows'],
             'selected_month_spending': row['selected_month']['general_sales_spending'],
+            'lifetime_visits': row['lifetime']['attended_visits'],
+            'lifetime_purchases': row['lifetime']['service_purchase_rows'],
+            'lifetime_spending': row['lifetime']['general_sales_spending'],
             'membership_days': row['membership']['scoped_coverage_days']}[field]
