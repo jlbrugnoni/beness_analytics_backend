@@ -16,19 +16,22 @@ class StatusChangeTests(WorkflowFixtures,TestCase):
         self.assertEqual(response.status_code,200,response.data)
         return response.data
 
-    def test_month_rollover_flags_change_without_closing_or_rewriting_the_case(self):
+    def test_month_rollover_does_not_flag_an_unconverted_trial_or_rewrite_the_case(self):
         before=list(FollowUpCase.objects.filter(pk=self.case.pk).values())
         original_activities=list(self.case.activities.order_by('pk').values())
         result=self.board(status_changed='1')
-        self.assertEqual(result['status_changed']['count'],1);self.assertEqual(result['active_total'],1)
-        change=result['results'][0]['status_change']
-        self.assertEqual(change['opening_reason'],'trial');self.assertEqual(change['current_reason'],'other')
-        self.assertEqual(change['month'],'2026-11');self.assertTrue(change['changed'])
+        self.assertEqual(result['status_changed']['count'],0);self.assertEqual(self.board()['active_total'],1)
+        self.assertEqual(result['count'],0)
+        change=self.board()['results'][0]['status_change']
+        self.assertEqual(change['opening_reason'],'trial');self.assertEqual(change['current_reason'],'trial')
+        self.assertEqual(change['monthly_reason'],'other')
+        self.assertEqual(change['month'],'2026-11');self.assertFalse(change['changed'])
         self.assertEqual(list(FollowUpCase.objects.filter(pk=self.case.pk).values()),before)
         self.assertEqual(list(self.case.activities.order_by('pk').values()),original_activities)
         detail=self.api.get(reverse('crm-contact-context',args=[self.case.pk]),{'studio':self.a.pk})
         self.assertEqual(detail.data['comparison']['changes']['classification_changed'],change['changed'])
         self.assertEqual(detail.data['comparison']['latest']['reason'],change['current_reason'])
+        self.assertFalse(detail.data['reason_update']['eligible'])
 
     def test_same_status_is_not_flagged_and_new_imported_purchase_is_reflected(self):
         # A November trial makes the original reason still applicable this month.
@@ -68,6 +71,7 @@ class StatusChangeTests(WorkflowFixtures,TestCase):
         self.assertEqual(result['results'][0]['status_change']['state'],'current_unavailable')
 
     def test_filter_composes_with_reasons_search_and_shared_or_assignment_visibility(self):
+        self.purchase(option=self.pack,day=date(2026,11,4))
         StudioFollowUpWorkflow.objects.create(studio=self.a,shared_mode=True)
         self.api.force_authenticate(self.owner)
         params={'ownership':'shared','column':'upcoming','reason':'trial','status_changed':'1'}
@@ -99,6 +103,9 @@ class StatusChangeTests(WorkflowFixtures,TestCase):
             visit_date=date(2026,10,3),natural_key='status-paging-visit',current_row_hash='status-paging-visit')
         case=work.create_case(actor=self.manager,client_id=other.pk,studio_id=self.a.pk,opening_month='2026-10-01',
             contact_date='2026-11-22',assigned_to_id=self.owner.pk)
+        for client in [self.client,other]:
+            purchase=self.purchase(option=self.pack,day=date(2026,11,4))
+            type(purchase).objects.filter(pk=purchase.pk).update(client=client)
         first=self.board(status_changed='1',page_size=1)
         second=self.board(status_changed='1',page_size=1,page=2)
         self.assertEqual(first['status_changed']['count'],2);self.assertEqual(second['status_changed']['count'],2)

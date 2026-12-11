@@ -72,7 +72,7 @@ class ResolutionTests(WorkflowFixtures,TestCase):
         self.assertEqual(self.get().data['resolution']['state'],'supported')
 
     def test_no_purchase_and_attendance_or_month_change_alone_never_support_closure(self):
-        data=self.get().data;self.assertEqual(data['comparison']['state'],'different_category')
+        data=self.get().data;self.assertEqual(data['comparison']['state'],'same_category')
         self.assertEqual(data['resolution']['state'],'not_supported');self.assertFalse(data['resolution']['can_review_closure'])
 
     def test_trial_option_free_trial_conversion_and_future_sale_are_not_supported(self):

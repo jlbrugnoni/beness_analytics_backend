@@ -6,10 +6,11 @@ Opening facts are whitelisted from the saved snapshot, not reconstructed purchas
 from datetime import date
 from types import SimpleNamespace
 from django.db.models import F,Q
-from analytics.client_overview import build_monthly_clients,purchase_fact,PURCHASE_FIELDS
+from analytics.client_overview import build_monthly_clients,purchase_fact,PURCHASE_FIELDS,studio_classifications
 from core_data.models import AttendanceVisit,ServicePurchase
 from .access import has
 from .read_models import _selected_studios
+from .current_status import classification_reason, followup_classification
 
 
 def saved_day(value):
@@ -30,10 +31,6 @@ def membership_validity(purchase,today):
     if sale and sale>today.isoformat():return 'future_record'
     if start>today.isoformat():return 'not_started'
     return 'expired' if expiry<today.isoformat() else 'valid'
-
-
-def classification_reason(row):
-    return row['category'] if row['category']!='not_renewed' else 'not_renewed_'+(row['membership']['not_renewed_activity']['status'] or 'unknown')
 
 
 def comparison_data(request,case,summary,selected_row,today):
@@ -59,15 +56,19 @@ def comparison_data(request,case,summary,selected_row,today):
     visits=AttendanceVisit.objects.filter(client_id=case.client_id,site_id=case.site_id,client__site_id=F('site_id'),
         visit_studio_id=case.responsible_studio_id,visit_studio__site_id=F('site_id'),is_active=True,no_show=False,late_cancel=False,visit_date__lte=today).filter(Q(pricing_option__isnull=True)|Q(pricing_option__site_id=F('site_id')))
     attendance=visits.order_by('-visit_date','-visit_time_raw','-pk').values('visit_date','visit_time_raw','pricing_option__name').first()
-    trial_day=visits.filter(pricing_option__is_trial_class=True,pricing_option__site_id=F('site_id')).order_by('visit_date','pk').values_list('visit_date',flat=True).first()
+    trial_day=visits.filter(pricing_option__is_trial_class=True,pricing_option__track_retention=False,pricing_option__site_id=F('site_id')).order_by('visit_date','pk').values_list('visit_date',flat=True).first()
     purchase=ServicePurchase.objects.filter(client_id=case.client_id,site_id=case.site_id,client__site_id=F('site_id'),
-        studio_id=case.responsible_studio_id,studio__site_id=F('site_id'),pricing_option__site_id=F('site_id'),pricing_option__is_trial_class=False,sale_date__lte=today
+        studio_id=case.responsible_studio_id,studio__site_id=F('site_id'),pricing_option__site_id=F('site_id'),pricing_option__is_trial_class=False,sale_date__lte=today,total_amount__gte=0
         ).filter(Q(quantity__gt=0)|Q(quantity=0,total_amount__gt=0)).order_by('-sale_date','-pk').values(*PURCHASE_FIELDS).first()
     latest=None
     if row:
-        reason=classification_reason(row)
+        baseline=case.effective_reason if visible and origin==case.responsible_studio_id else None
+        projected = studio_classifications([(case.client_id, case.responsible_studio_id)],
+            list(studios.values()), {case.responsible_studio_id: today}).get((case.client_id, case.responsible_studio_id))
+        situation=followup_classification(projected or row,baseline,trial_day,purchase,today)
+        reason=situation['reason']
         source=row['membership']['source_purchase']
-        latest={'reason':reason,'category':row['category'],'month':today.strftime('%Y-%m'),'as_of_date':today.isoformat(),
+        latest={**situation,'reason':reason,'category':row['category'],'month':today.strftime('%Y-%m'),'as_of_date':today.isoformat(),
             'studio':{'id':case.responsible_studio_id,'name':case.responsible_studio.name},'currency':row['selected_month']['currency'],'provisional':row['is_provisional'],
             'membership':source,'membership_validity':membership_validity(source,today),
             'last_attendance':{'date':attendance['visit_date'].isoformat(),'time':attendance['visit_time_raw'],'service':attendance['pricing_option__name']} if attendance else None,

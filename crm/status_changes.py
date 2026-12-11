@@ -1,6 +1,6 @@
 """Bulk, read-only comparisons of original reasons with responsible-studio status."""
 from analytics.client_overview import studio_classifications
-from .comparison import classification_reason
+from .current_status import followup_classification
 
 
 def board_status_changes(rows,studios):
@@ -19,10 +19,13 @@ def board_status_changes(rows,studios):
     for case in comparable:
         row=latest.get((case['client_id'],case['responsible_studio_id']))
         if row is None:continue
-        reason=classification_reason(row)
         baseline=case['working_reason'] if case['working_reason'] and case['reason_updated_studio_id']==case['responsible_studio_id'] else case['primary_reason']
+        trial_day,purchase=row['_trial_evidence']
+        situation=followup_classification(row,baseline,trial_day,purchase,days[case['responsible_studio_id']])
+        reason=situation['reason']
         changed=reason!=baseline
         result[case['pk']]={'changed':changed,'state':'different_category' if changed else 'same_category',
             'opening_reason':case['primary_reason'],'baseline_reason':baseline,'current_reason':reason,
+            'monthly_reason':situation['monthly_reason'],'reason_context':situation['reason_context'],
             'month':days[case['responsible_studio_id']].strftime('%Y-%m')}
     return result
